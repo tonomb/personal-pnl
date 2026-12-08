@@ -20,10 +20,19 @@ const catData: CategoriesByGroup = {
 function renderPicker() {
   const onPick = vi.fn();
   const onOpenChange = vi.fn();
+  const onCreateNew = vi.fn();
   render(
-    <CategoryPicker open onOpenChange={onOpenChange} anchor={null} catData={catData} targetCount={3} onPick={onPick} />
+    <CategoryPicker
+      open
+      onOpenChange={onOpenChange}
+      anchor={null}
+      catData={catData}
+      targetCount={3}
+      onPick={onPick}
+      onCreateNew={onCreateNew}
+    />
   );
-  return { onPick, onOpenChange, user: userEvent.setup() };
+  return { onPick, onOpenChange, onCreateNew, user: userEvent.setup() };
 }
 
 describe("CategoryPicker", () => {
@@ -41,7 +50,8 @@ describe("CategoryPicker", () => {
     expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
       "None (remove category)",
       "Rent",
-      "Restaurants"
+      "Restaurants",
+      "Create new category"
     ]);
 
     await user.keyboard("nt{Enter}");
@@ -55,7 +65,7 @@ describe("CategoryPicker", () => {
     await user.keyboard("{ArrowUp}{ArrowDown}{ArrowDown}");
     expect(screen.getByRole("option", { name: "Rent" })).toHaveAttribute("aria-selected", "true");
 
-    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{Enter}");
+    await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
     expect(onPick).toHaveBeenCalledExactlyOnceWith(4);
   });
 
@@ -84,5 +94,46 @@ describe("CategoryPicker", () => {
     expect(onOpenChange).toHaveBeenCalled();
     expect(onOpenChange.mock.calls[0]![0]).toBe(false);
     expect(onPick).not.toHaveBeenCalled();
+  });
+
+  describe("Create new category", () => {
+    it("is always offered below the list, even when nothing matches", async () => {
+      const { user } = renderPicker();
+      await screen.findByRole("combobox");
+      expect(screen.getByRole("option", { name: "Create new category" })).toBeInTheDocument();
+
+      await user.keyboard("zzz");
+      expect(screen.getByRole("option", { name: "Create new category" })).toBeInTheDocument();
+    });
+
+    it("is reached with the arrow keys after the last category and opens on Enter", async () => {
+      const { onPick, onCreateNew, user } = renderPicker();
+      await screen.findByRole("combobox");
+
+      await user.keyboard("{ArrowDown>10/}");
+      expect(screen.getByRole("option", { name: "Create new category" })).toHaveAttribute("aria-selected", "true");
+
+      await user.keyboard("{Enter}");
+      expect(onCreateNew).toHaveBeenCalledOnce();
+      expect(onPick).not.toHaveBeenCalled();
+    });
+
+    it("opens on click", async () => {
+      const { onCreateNew, user } = renderPicker();
+      await user.click(await screen.findByRole("option", { name: "Create new category" }));
+      expect(onCreateNew).toHaveBeenCalledOnce();
+    });
+
+    it("is not highlighted automatically when nothing matches", async () => {
+      const { onCreateNew, user } = renderPicker();
+      await screen.findByRole("combobox");
+
+      await user.keyboard("zzz{Enter}");
+      expect(screen.getByRole("option", { name: "Create new category" })).toHaveAttribute("aria-selected", "false");
+      expect(onCreateNew).not.toHaveBeenCalled();
+
+      await user.keyboard("{ArrowDown}{Enter}");
+      expect(onCreateNew).toHaveBeenCalledOnce();
+    });
   });
 });

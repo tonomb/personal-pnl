@@ -426,7 +426,8 @@ function CategorizePage() {
 
   const { data: txResult } = trpc.transactions.list.useQuery({});
   const txData = useMemo(() => txResult?.rows ?? [], [txResult]);
-  const { data: catData } = trpc.categories.list.useQuery();
+  // Categories are created on /categories in another tab; pick them up as soon as the user comes back.
+  const { data: catData } = trpc.categories.list.useQuery(undefined, { refetchOnWindowFocus: "always" });
   const { data: tagData } = trpc.tags.list.useQuery(undefined, { staleTime: 5 * 60 * 1000 });
   const tags = useMemo<Tag[]>(
     () => (tagData ?? []).map(({ id, name, color, createdAt }) => ({ id, name, color, createdAt })),
@@ -747,6 +748,11 @@ function CategorizePage() {
     }
   }
 
+  function handleCreateNewCategory() {
+    window.open("/categories", "_blank", "noopener");
+    setPicker(null);
+  }
+
   // Tags already on the target are shown as assigned only when the target is a single transaction.
   const pickerTagIds = useMemo<ReadonlySet<string>>(() => {
     if (picker?.kind !== "tag" || picker.ids.length !== 1) return EMPTY_TAG_ID_SET;
@@ -879,6 +885,7 @@ function CategorizePage() {
         catData={catData}
         targetCount={picker?.ids.length ?? 0}
         onPick={handlePickCategory}
+        onCreateNew={handleCreateNewCategory}
       />
       <TagPicker
         open={picker?.kind === "tag"}

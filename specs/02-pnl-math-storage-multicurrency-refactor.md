@@ -2,7 +2,7 @@
 
 **Status:** ready-for-agent
 **Branch:** `claude/pnl-math-corr-architecture-qreyqg`
-**References:** ADR-0001…0004 (`docs/adr/`), glossary (`CONTEXT.md`), LAG-46
+**References:** ADR-0001…0004 (`docs/adr/`), glossary (`GLOSSARY.md`), LAG-46
 
 > Note: publishing this spec to Linear (team LAG) was blocked by MCP approval in the
 > authoring session; this file is the canonical copy until it's mirrored there.
@@ -55,7 +55,7 @@ One coherent refactor, already grilled and decided:
 
 ## Implementation Decisions
 
-All decisions below were confirmed in a grilling session and recorded as ADRs 0001–0004 plus the project glossary (CONTEXT.md):
+All decisions below were confirmed in a grilling session and recorded as ADRs 0001–0004 plus the project glossary (GLOSSARY.md):
 
 - **Integer-cents storage, major-unit API (ADR-0001)**: `amount_cents` positive integer magnitude; decimal library confined to the money utilities package; conversion to 2dp major units happens once at the read boundary.
 - **Direction from category, not sign or bank type (ADR-0002)**: no signed amounts; bank DEBIT/CREDIT kept as provenance only; refunds are income via a seeded "Refunds" INCOME category. Applied consistently to tag totals, spending-by-category, and budget variance (these are deliberate behavior fixes).
@@ -90,4 +90,4 @@ Good tests exercise external behavior through a module's interface — never imp
 - The engine consumes cells already converted to base cents and is completely currency-agnostic; it stamps the currency code onto DTOs.
 - Conversion is applied per rollup cell and rounded to integer base cents before aggregation, so line items always reconcile with their totals.
 - Uploading a foreign-currency statement intentionally breaks reports until that month's rate exists — this is the chosen contract, and the structured error is what makes it humane.
-- Glossary terms (Transaction, AmountCents, Type-as-provenance, Direction, Group, Refund, Base Currency, FX Rate, Savings Rate, Rollup Cell) live in CONTEXT.md at the repo root; decisions in docs/adr/0001–0004.
+- Glossary terms (Transaction, AmountCents, Type-as-provenance, Direction, Group, Refund, Base Currency, FX Rate, Savings Rate, Rollup Cell) live in GLOSSARY.md at the repo root; decisions in docs/adr/0001–0004.

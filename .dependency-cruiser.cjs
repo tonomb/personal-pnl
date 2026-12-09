@@ -87,7 +87,7 @@ module.exports = {
       to: { circular: true }
     },
 
-    // --- Layering (ADR-0004: money, types ← engine ← db ← apps) -------------
+    // --- Layering (ADR-0004: money, types ← engine, statement ← db ← apps) --
     // Each rule also matches the bare specifier: pnpm only links declared
     // dependencies, so an undeclared `@pnl/db` import stays unresolved and is
     // caught by name instead of by path.
@@ -117,7 +117,22 @@ module.exports = {
       comment: "@pnl/money is a leaf utility; it may not depend on the domain packages.",
       severity: "error",
       from: { path: `^${R}/money/` },
-      to: { path: [`^${R}/(types|engine|db)/`, "^@pnl/(types|engine|db)($|/)"] }
+      to: { path: [`^${R}/(types|engine|statement|db)/`, "^@pnl/(types|engine|statement|db)($|/)"] }
+    },
+    {
+      name: "statement-below-db",
+      comment:
+        "@pnl/statement reads Statements for @pnl/db and the apps (money, types ← statement ← db ← apps); no other package may depend on it.",
+      severity: "error",
+      from: { path: `^${R}/`, pathNot: `^${R}/(statement|db)/` },
+      to: { path: [`^${R}/statement/`, "^@pnl/statement($|/)"] }
+    },
+    {
+      name: "statement-builds-on-money-and-types",
+      comment: "@pnl/statement is pure and may depend only on @pnl/money and @pnl/types among workspace packages.",
+      severity: "error",
+      from: { path: `^${R}/statement/` },
+      to: { path: [`^${R}/(?!statement/|money/|types/)[^/]+/`, "^@pnl/(?!money$|types$|statement$)"] }
     },
     {
       name: "sql-lives-in-db",

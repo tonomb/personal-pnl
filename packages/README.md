@@ -25,6 +25,6 @@ packages/<name>/
 3. **Tests through the entry points.** Files in `src/tests/` may import any package's entry points and their own fixtures, but no package's internals, not even their own. Nothing outside `tests/` may import from it.
 4. **No cycles.** No dependency cycles anywhere in `packages/` or `apps/`.
 
-The config also enforces layering from [ADR-0004](../docs/adr/0004-package-layering.md): `money`, `types` ← `engine` ← `db` ← apps. Only apps may import `@pnl/db`. Only `@pnl/db` (plus `@pnl/types`, for the schema) may import `drizzle-orm`. Packages never import apps.
+The config also enforces layering from [ADR-0004](../docs/adr/0004-package-layering.md): `money`, `types` ← `engine` ← `db` ← apps, and `money`, `types` ← `statement` ← `db` ← apps (`engine` and `statement` never import each other). Only apps may import `@pnl/db`. Only `@pnl/db` (plus `@pnl/types`, for the schema) may import `drizzle-orm`. Packages never import apps.
 
 If a rule fails, do not loosen the config. Either import through an entry point, or decide that the behaviour belongs in the interface and export it from `src/index.ts`.

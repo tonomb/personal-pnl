@@ -28,15 +28,15 @@ interface ColumnMapperProps {
   initialAccountId?: string | null;
   initialMapping?: ColumnMapping;
   /**
-   * `positiveAmountType` is the Type a positive amount gets — the account's
+   * `signConvention` is the Type a positive amount gets — the account's
    * stored convention, or the user's answer when the account has none yet.
    * Undefined in Debit / Credit column mode, where the columns decide.
    */
-  onConfirm: (mapping: ColumnMapping, accountId: string, positiveAmountType?: TransactionType) => void;
+  onConfirm: (mapping: ColumnMapping, accountId: string, signConvention?: TransactionType) => void;
   onCancel: () => void;
 }
 
-const POSITIVE_AMOUNT_LABELS: Record<TransactionType, string> = {
+const SIGN_CONVENTION_LABELS: Record<TransactionType, string> = {
   DEBIT: "Money out (charges, withdrawals)",
   CREDIT: "Money in (deposits, payments)"
 };
@@ -94,7 +94,7 @@ export function ColumnMapper({
   });
   const useDebitCredit = kind === "debit-credit";
   const [accountId, setAccountId] = useState<string | null>(initialAccountId ?? null);
-  const [chosenPositiveAmountType, setChosenPositiveAmountType] = useState<TransactionType | undefined>();
+  const [chosenSignConvention, setChosenSignConvention] = useState<TransactionType | undefined>();
 
   function set(field: MappedField, value: string) {
     setCols((prev) => ({ ...prev, [field]: value || undefined }));
@@ -104,12 +104,10 @@ export function ColumnMapper({
   // account remembers that after its first upload; until then we ask here.
   const account = accounts.find((a) => a.id === accountId);
   const needsSignConvention = !useDebitCredit && Boolean(account);
-  const positiveAmountType = needsSignConvention
-    ? (account?.positiveAmountType ?? chosenPositiveAmountType)
-    : undefined;
+  const signConvention = needsSignConvention ? (account?.positiveAmountType ?? chosenSignConvention) : undefined;
 
   const mapping = finishedMapping(kind, cols);
-  const isValid = Boolean(mapping && accountId && (!needsSignConvention || positiveAmountType));
+  const isValid = Boolean(mapping && accountId && (!needsSignConvention || signConvention));
 
   // Columns to show in preview: only mapped ones
   const previewCols: Array<{ field: string; col: string }> = [
@@ -174,7 +172,7 @@ export function ColumnMapper({
         (account?.positiveAmountType ? (
           <p className="text-muted-foreground text-xs">
             Positive amounts on {account.name} are read as{" "}
-            {POSITIVE_AMOUNT_LABELS[account.positiveAmountType].toLowerCase()}.
+            {SIGN_CONVENTION_LABELS[account.positiveAmountType].toLowerCase()}.
           </p>
         ) : (
           <div className="flex max-w-xs flex-col gap-1">
@@ -184,15 +182,13 @@ export function ColumnMapper({
             <select
               id="positive-amounts"
               aria-label="Positive amounts are"
-              value={chosenPositiveAmountType ?? ""}
-              onChange={(e) =>
-                setChosenPositiveAmountType((e.target.value || undefined) as TransactionType | undefined)
-              }
+              value={chosenSignConvention ?? ""}
+              onChange={(e) => setChosenSignConvention((e.target.value || undefined) as TransactionType | undefined)}
               className="h-8 rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus:border-ring focus:ring-2 focus:ring-ring/50"
             >
               <option value="">— select —</option>
-              <option value="DEBIT">{POSITIVE_AMOUNT_LABELS.DEBIT}</option>
-              <option value="CREDIT">{POSITIVE_AMOUNT_LABELS.CREDIT}</option>
+              <option value="DEBIT">{SIGN_CONVENTION_LABELS.DEBIT}</option>
+              <option value="CREDIT">{SIGN_CONVENTION_LABELS.CREDIT}</option>
             </select>
             <p className="text-muted-foreground text-xs">
               Asked once — saved on {account?.name} for every later statement from this account.
@@ -240,7 +236,7 @@ export function ColumnMapper({
       <div className="flex gap-2">
         <Button
           disabled={!isValid}
-          onClick={() => mapping && accountId && onConfirm(mapping, accountId, positiveAmountType)}
+          onClick={() => mapping && accountId && onConfirm(mapping, accountId, signConvention)}
         >
           Confirm mapping
         </Button>

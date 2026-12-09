@@ -50,20 +50,20 @@ export async function ingestUpload(db: PnlDb, input: IngestUploadInput): Promise
   const account = await loadAccount(db, input.accountId);
   const signConvention = resolveSignConvention(account, input);
 
-  const { transactions: read, rejected } = readStatement({
+  const { transactions: statementTransactions, rejected } = readStatement({
     rows: input.rows,
     mapping: input.mapping,
     signConvention,
     account
   });
-  const inserted = await insertNew(db, read, input.fileName);
+  const inserted = await insertNew(db, statementTransactions, input.fileName);
 
   await saveColumnMapping(db, input.headers, input.mapping);
   if (signConvention && !account.positiveAmountType) {
     await rememberSignConvention(db, account.id, signConvention);
   }
 
-  return { inserted, duplicates: read.length - inserted, rejected };
+  return { inserted, duplicates: statementTransactions.length - inserted, rejected };
 }
 
 /**
@@ -103,9 +103,9 @@ function resolveSignConvention(account: Account, input: IngestUploadInput): Tran
  * Insert with ON CONFLICT DO NOTHING on the natural key, within D1's
  * bound-parameter limits. Returns how many rows were actually inserted.
  */
-async function insertNew(db: PnlDb, read: StatementTransaction[], fileName: string): Promise<number> {
-  if (read.length === 0) return 0;
-  const rows = read.map(({ rawRow, ...tx }) => ({
+async function insertNew(db: PnlDb, statementTransactions: StatementTransaction[], fileName: string): Promise<number> {
+  if (statementTransactions.length === 0) return 0;
+  const rows = statementTransactions.map(({ rawRow, ...tx }) => ({
     ...tx,
     id: crypto.randomUUID(),
     sourceFile: fileName,

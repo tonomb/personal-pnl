@@ -263,6 +263,16 @@ describe("ingestUpload", () => {
 
       expect(await getColumnMapping(makeDb(), headers)).toEqual(remapped);
     });
+
+    it("throws InvalidInputError when the mapping names a column that isn't in the headers, storing nothing", async () => {
+      const typo = { ...aMapping, amount: "Amonut" };
+
+      await expect(ingestUpload(makeDb(), upload([coffee], { mapping: typo }))).rejects.toBeInstanceOf(
+        InvalidInputError
+      );
+      expect(await storedTransactions()).toEqual([]);
+      expect(await getColumnMapping(makeDb(), headers)).toBeNull();
+    });
   });
 });
 

@@ -46,6 +46,7 @@ export type IngestUploadResult = {
  * Convention (Types are never invented).
  */
 export async function ingestUpload(db: PnlDb, input: IngestUploadInput): Promise<IngestUploadResult> {
+  assertMappingNamesHeaders(input.headers, input.mapping);
   const account = await loadAccount(db, input.accountId);
   const signConvention = resolveSignConvention(account, input);
 
@@ -63,6 +64,18 @@ export async function ingestUpload(db: PnlDb, input: IngestUploadInput): Promise
   }
 
   return { inserted, duplicates: read.length - inserted, rejected };
+}
+
+/**
+ * A mapping may only name columns of the Statement: a missing one would leave
+ * every row blank, so all of them would be ignored without a report.
+ */
+function assertMappingNamesHeaders(headers: string[], mapping: ColumnMapping): void {
+  const { kind: _kind, ...columns } = mapping;
+  const missing = Object.values(columns).filter((column) => !headers.includes(column));
+  if (missing.length > 0) {
+    throw new InvalidInputError(`The column mapping names columns that aren't in the Statement: ${missing.join(", ")}`);
+  }
 }
 
 async function loadAccount(db: PnlDb, accountId: string): Promise<Account> {

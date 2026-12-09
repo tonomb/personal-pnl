@@ -10,6 +10,7 @@ export { computeKpiSummary, computeMonthlyPnl, computePnlReport } from "./pnl";
 export { getBudgetVariance, getCashflowTrend, getCategoryList, getFinancialHealthSnapshot } from "./advisor-tools";
 export { analyzeCardOptimization } from "./card-optimization";
 export {
+  categorizeTransactions,
   getSpendingByCategory,
   getTopMerchants,
   groupedTransactions,
@@ -18,7 +19,18 @@ export {
   searchTransactions
 } from "./transactions";
 export type { TransactionListQuery } from "./transactions";
-export { buildTagReport, findTagByName, getTagReportByName, listTagNames } from "./tags";
+export {
+  assignTag,
+  buildTagReport,
+  createTag,
+  deleteTag,
+  findTagByName,
+  getTagReport,
+  getTagReportByName,
+  listTagNames,
+  listTags,
+  removeTag
+} from "./tags";
 export { getSettings, updateSettings } from "./settings";
 export {
   CategoryNameTakenError,
@@ -30,5 +42,16 @@ export {
   updateCategory
 } from "./categories";
 export { deleteFxRate, listFxRates, upsertFxRate } from "./fx-rates";
-export { insertTransactions } from "./ingest";
-export type { InsertTransactionsResult } from "./ingest";
+export { getColumnMapping, ingestUpload } from "./ingest";
+export type { IngestUploadInput, InsertTransactionsResult } from "./ingest";
+export {
+  addCardBenefit,
+  createAccount,
+  deleteAccount,
+  deleteCardBenefit,
+  listAccounts,
+  listCardBenefits,
+  updateAccount,
+  updateCardBenefit,
+  upsertCardBenefit
+} from "./accounts";

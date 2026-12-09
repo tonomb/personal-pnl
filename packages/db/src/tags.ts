@@ -1,14 +1,23 @@
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
 
 import { centsToAmount } from "@pnl/money";
 import { summarizeTagRows } from "@pnl/engine";
 import { accounts, categories, tags, transactionTags, transactions } from "@pnl/types";
 
 import { batchChunked } from "./batch";
+import { ConflictError, isUniqueViolation, NotFoundError } from "./errors";
 import { loadFxContext } from "./fx";
 
 import type { TagReportRow } from "@pnl/engine";
-import type { Tag, TagReport, TagReportByNameResult, TagReportTransaction } from "@pnl/types";
+import type {
+  CreateTagInput,
+  Tag,
+  TagLinkInput,
+  TagReport,
+  TagReportByNameResult,
+  TagReportTransaction,
+  TagWithCount
+} from "@pnl/types";
 import type { PnlDb } from "./client";
 
 /**
@@ -134,4 +143,79 @@ export async function getTagReportByName(db: PnlDb, name: string): Promise<TagRe
 
   const report = await buildTagReport(db, tag);
   return { report, availableTags };
+}
+
+/** Every Tag ordered by name, with how many Transactions carry it. */
+export async function listTags(db: PnlDb): Promise<TagWithCount[]> {
+  return db
+    .select({
+      id: tags.id,
+      name: tags.name,
+      color: tags.color,
+      createdAt: tags.createdAt,
+      transactionCount: count(transactionTags.transactionId)
+    })
+    .from(tags)
+    .leftJoin(transactionTags, eq(transactionTags.tagId, tags.id))
+    .groupBy(tags.id)
+    .orderBy(tags.name);
+}
+
+/** Throws ConflictError when a Tag with that name already exists. */
+export async function createTag(db: PnlDb, input: CreateTagInput): Promise<Tag> {
+  try {
+    const [created] = await db
+      .insert(tags)
+      .values({ id: crypto.randomUUID(), name: input.name, color: input.color })
+      .returning();
+    return created!;
+  } catch (err) {
+    if (isUniqueViolation(err, "tags", "name")) {
+      throw new ConflictError(`Tag name "${input.name}" already exists`);
+    }
+    throw err;
+  }
+}
+
+/** Delete a Tag; its Transaction links go with it (FK cascade). Throws NotFoundError for an unknown id. */
+export async function deleteTag(db: PnlDb, id: string): Promise<{ deletedId: string }> {
+  const [deleted] = await db.delete(tags).where(eq(tags.id, id)).returning({ id: tags.id });
+  if (!deleted) throw new NotFoundError(`Tag ${id} not found`);
+  return { deletedId: deleted.id };
+}
+
+/** Link a Tag to Transactions; already-linked pairs are left alone. Throws NotFoundError for an unknown Tag. */
+export async function assignTag(db: PnlDb, input: TagLinkInput): Promise<{ assigned: number }> {
+  await getTag(db, input.tagId);
+  const rows = input.transactionIds.map((transactionId) => ({ transactionId, tagId: input.tagId }));
+  // 2 bound params per row.
+  await batchChunked(db, rows, 45, (chunk) =>
+    db
+      .insert(transactionTags)
+      .values(chunk)
+      .onConflictDoNothing({ target: [transactionTags.transactionId, transactionTags.tagId] })
+  );
+  return { assigned: input.transactionIds.length };
+}
+
+/** Unlink a Tag from Transactions. Pairs that were not linked are ignored. */
+export async function removeTag(db: PnlDb, input: TagLinkInput): Promise<{ removed: number }> {
+  // 1 (tagId) + N (transactionIds) params per statement.
+  await batchChunked(db, input.transactionIds, 90, (chunk) =>
+    db
+      .delete(transactionTags)
+      .where(and(eq(transactionTags.tagId, input.tagId), inArray(transactionTags.transactionId, chunk)))
+  );
+  return { removed: input.transactionIds.length };
+}
+
+/** The report for one Tag. Throws NotFoundError for an unknown id. */
+export async function getTagReport(db: PnlDb, tagId: string): Promise<TagReport> {
+  return buildTagReport(db, await getTag(db, tagId));
+}
+
+async function getTag(db: PnlDb, id: string): Promise<Tag> {
+  const [tag] = await db.select().from(tags).where(eq(tags.id, id)).limit(1);
+  if (!tag) throw new NotFoundError(`Tag ${id} not found`);
+  return tag;
 }

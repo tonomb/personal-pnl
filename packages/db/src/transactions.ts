@@ -4,10 +4,12 @@ import { buildSpendingByCategoryRows, rankMerchantsByVolume, summarizeMerchants 
 import { centsToAmount } from "@pnl/money";
 import { accounts, categories, transactions, transactionTags } from "@pnl/types";
 
+import { batchChunked } from "./batch";
 import { fetchMerchantCells, fetchRollup } from "./rollup";
 import { tagsByTransactionId } from "./tags";
 
 import type {
+  CategorizeInput,
   GroupedTransactionsResult,
   ListTransactionsInput,
   ListTransactionsResult,
@@ -263,4 +265,12 @@ export async function getTopMerchants(db: PnlDb, input: TopMerchantsInput): Prom
     normalizeMerchant: true
   });
   return { currency, rows: rankMerchantsByVolume(cells, limit) };
+}
+
+/** File Transactions under a Category, or uncategorize them with `categoryId: null`. */
+export async function categorizeTransactions(db: PnlDb, input: CategorizeInput): Promise<{ updated: number }> {
+  await batchChunked(db, input.ids, 90, (chunk) =>
+    db.update(transactions).set({ categoryId: input.categoryId }).where(inArray(transactions.id, chunk))
+  );
+  return { updated: input.ids.length };
 }

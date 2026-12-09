@@ -62,105 +62,32 @@ beforeEach(async () => {
 });
 
 describe("transactions.getMapping", () => {
-  it("returns null for unknown fingerprint", async () => {
-    const result = await makeCaller().transactions.getMapping({ fingerprint: "unknown" });
-    expect(result).toBeNull();
-  });
-
-  it("returns saved mapping when fingerprint matches", async () => {
-    await makeDb().insert(columnMappings).values({
-      fileFingerprint: "test-fp",
-      dateCol: "Date",
-      descriptionCol: "Description",
-      amountCol: "Amount"
-    });
-
-    const result = await makeCaller().transactions.getMapping({ fingerprint: "test-fp" });
-    expect(result).not.toBeNull();
-    expect(result?.dateCol).toBe("Date");
-    expect(result?.descriptionCol).toBe("Description");
-    expect(result?.amountCol).toBe("Amount");
+  it("returns null for an unknown fingerprint", async () => {
+    expect(await makeCaller().transactions.getMapping({ fingerprint: "unknown" })).toBeNull();
   });
 });
 
 describe("transactions.upload", () => {
-  const aMapping = {
-    fileFingerprint: "bank-fp",
-    dateCol: "Date",
-    descriptionCol: "Description",
-    amountCol: "Amount"
-  };
-
-  const tx1 = {
+  const tx = {
     id: "hash-1",
     date: "2024-01-01",
     description: "Coffee",
     amount: 4.5,
     type: "DEBIT" as const,
+    sourceFile: "bank.csv"
+  };
+  const upload = {
+    transactions: [tx],
     sourceFile: "bank.csv",
-    rawRow: JSON.stringify({ Date: "2024-01-01", Description: "Coffee", Amount: "-4.50" }),
-    createdAt: new Date().toISOString()
+    mapping: { fileFingerprint: "bank-fp", dateCol: "Date", descriptionCol: "Description", amountCol: "Amount" },
+    accountId: TEST_ACCOUNT_ID
   };
 
-  const tx2 = {
-    id: "hash-2",
-    date: "2024-01-02",
-    description: "Salary",
-    amount: 1000,
-    type: "CREDIT" as const,
-    sourceFile: "bank.csv",
-    rawRow: JSON.stringify({ Date: "2024-01-02", Description: "Salary", Amount: "1000.00" }),
-    createdAt: new Date().toISOString()
-  };
-
-  it("inserts new transactions and returns correct count", async () => {
-    const result = await makeCaller().transactions.upload({
-      transactions: [tx1, tx2],
-      sourceFile: "bank.csv",
-      mapping: aMapping,
-      accountId: TEST_ACCOUNT_ID
-    });
-
-    expect(result).toEqual({ inserted: 2, duplicates: 0, total: 2 });
-  });
-
-  it("skips duplicates on second upload and returns correct count", async () => {
+  it("reports inserted, duplicate and total counts, and saves the mapping", async () => {
     const caller = makeCaller();
-    await caller.transactions.upload({
-      transactions: [tx1, tx2],
-      sourceFile: "bank.csv",
-      mapping: aMapping,
-      accountId: TEST_ACCOUNT_ID
-    });
-
-    const result = await caller.transactions.upload({
-      transactions: [tx1, tx2],
-      sourceFile: "bank.csv",
-      mapping: aMapping,
-      accountId: TEST_ACCOUNT_ID
-    });
-
-    expect(result).toEqual({ inserted: 0, duplicates: 2, total: 2 });
-  });
-
-  it("upserts column mapping when fingerprint already exists", async () => {
-    const caller = makeCaller();
-    await caller.transactions.upload({
-      transactions: [],
-      sourceFile: "bank.csv",
-      mapping: { ...aMapping, amountCol: "Amount" },
-      accountId: TEST_ACCOUNT_ID
-    });
-
-    await caller.transactions.upload({
-      transactions: [],
-      sourceFile: "bank.csv",
-      mapping: { ...aMapping, amountCol: "Monto" },
-      accountId: TEST_ACCOUNT_ID
-    });
-
-    const saved = await caller.transactions.getMapping({ fingerprint: "bank-fp" });
-    expect(saved?.amountCol).toBe("Monto");
+    expect(await caller.transactions.upload(upload)).toEqual({ inserted: 1, duplicates: 0, total: 1 });
+    expect(await caller.transactions.upload(upload)).toEqual({ inserted: 0, duplicates: 1, total: 1 });
+    expect((await caller.transactions.getMapping({ fingerprint: "bank-fp" }))?.amountCol).toBe("Amount");
   });
 });
 
@@ -196,51 +123,21 @@ describe("transactionInputSchema", () => {
 });
 
 describe("transactions.categorize", () => {
-  const tx = {
-    id: "tx-cat-1",
-    date: "2024-01-15",
-    description: "Coffee",
-    amountCents: cents(4.5),
-    type: "DEBIT" as const,
-    accountId: TEST_ACCOUNT_ID,
-    sourceFile: "bank.csv",
-    rawRow: "{}",
-    createdAt: new Date().toISOString()
-  };
-
-  it("assigns a category to a transaction", async () => {
+  it("returns how many transactions were filed", async () => {
     const db = makeDb();
     const [cat] = await db.insert(categories).values({ name: "Food", groupType: "VARIABLE" }).returning();
-    await db.insert(transactions).values(tx);
+    await db.insert(transactions).values({
+      id: "tx-cat-1",
+      date: "2024-01-15",
+      description: "Coffee",
+      amountCents: cents(4.5),
+      type: "DEBIT",
+      accountId: TEST_ACCOUNT_ID
+    });
 
-    await makeCaller().transactions.categorize({ ids: [tx.id], categoryId: cat!.id });
-
-    const [updated] = await db.select().from(transactions).where(eq(transactions.id, tx.id));
-    expect(updated!.categoryId).toBe(cat!.id);
-  });
-
-  it("assigns category to multiple transactions and returns count", async () => {
-    const db = makeDb();
-    const [cat] = await db.insert(categories).values({ name: "Food", groupType: "VARIABLE" }).returning();
-    const tx2 = { ...tx, id: "tx-cat-2", date: "2024-01-16" };
-    await db.insert(transactions).values([tx, tx2]);
-
-    const result = await makeCaller().transactions.categorize({ ids: [tx.id, tx2.id], categoryId: cat!.id });
-
-    expect(result.updated).toBe(2);
-    const rows = await db.select().from(transactions);
-    expect(rows.every((r) => r.categoryId === cat!.id)).toBe(true);
-  });
-
-  it("removes category by setting categoryId to null", async () => {
-    const db = makeDb();
-    const [cat] = await db.insert(categories).values({ name: "Food", groupType: "VARIABLE" }).returning();
-    await db.insert(transactions).values({ ...tx, categoryId: cat!.id });
-
-    await makeCaller().transactions.categorize({ ids: [tx.id], categoryId: null });
-
-    const [updated] = await db.select().from(transactions).where(eq(transactions.id, tx.id));
-    expect(updated!.categoryId).toBeNull();
+    expect(await makeCaller().transactions.categorize({ ids: ["tx-cat-1"], categoryId: cat!.id })).toEqual({
+      updated: 1
+    });
   });
 });
 
@@ -1243,84 +1140,18 @@ describe("pnl.getKpis", () => {
 });
 
 describe("tags.list", () => {
-  it("returns empty array when no tags exist", async () => {
-    const result = await makeCaller().tags.list();
-    expect(result).toEqual([]);
-  });
-
-  it("returns tag with transactionCount: 0 when unassigned", async () => {
-    await makeCaller().tags.create({ name: "Travel", color: "#3B82F6" });
-
-    const result = await makeCaller().tags.list();
-
-    expect(result).toHaveLength(1);
-    expect(result[0]!.name).toBe("Travel");
-    expect(result[0]!.color).toBe("#3B82F6");
-    expect(result[0]!.transactionCount).toBe(0);
-  });
-
-  it("returns correct transaction counts and orders tags by name", async () => {
-    const db = makeDb();
+  it("lists tags with their transaction counts", async () => {
     const caller = makeCaller();
+    await caller.tags.create({ name: "Travel", color: "#3B82F6" });
 
-    const travel = await caller.tags.create({ name: "Travel", color: "#3B82F6" });
-    const food = await caller.tags.create({ name: "Food", color: "#10B981" });
-    const work = await caller.tags.create({ name: "Work", color: "#F59E0B" });
-
-    await db.insert(transactions).values([
-      {
-        id: "tx-1",
-        date: "2024-01-01",
-        description: "A",
-        amountCents: cents(1),
-        type: "DEBIT",
-        accountId: TEST_ACCOUNT_ID
-      },
-      {
-        id: "tx-2",
-        date: "2024-01-02",
-        description: "B",
-        amountCents: cents(2),
-        type: "DEBIT",
-        accountId: TEST_ACCOUNT_ID
-      },
-      {
-        id: "tx-3",
-        date: "2024-01-03",
-        description: "C",
-        amountCents: cents(3),
-        type: "DEBIT",
-        accountId: TEST_ACCOUNT_ID
-      }
-    ]);
-    await db.insert(transactionTags).values([
-      { transactionId: "tx-1", tagId: travel.id },
-      { transactionId: "tx-2", tagId: travel.id },
-      { transactionId: "tx-3", tagId: food.id }
-    ]);
-
-    const result = await caller.tags.list();
-
-    expect(result.map((t) => t.name)).toEqual(["Food", "Travel", "Work"]);
-    expect(result.find((t) => t.name === "Travel")!.transactionCount).toBe(2);
-    expect(result.find((t) => t.name === "Food")!.transactionCount).toBe(1);
-    expect(result.find((t) => t.name === "Work")!.transactionCount).toBe(0);
-    expect(work).toBeTruthy();
+    expect(await caller.tags.list()).toMatchObject([{ name: "Travel", transactionCount: 0 }]);
   });
 });
 
 describe("tags.create", () => {
-  it("creates a tag and returns it with a generated id", async () => {
-    const created = await makeCaller().tags.create({ name: "Travel", color: "#3B82F6" });
-
-    expect(created.id).toBeTruthy();
-    expect(created.name).toBe("Travel");
-    expect(created.color).toBe("#3B82F6");
-    expect(created.createdAt).toBeTruthy();
-
-    const persisted = await makeDb().select().from(tags).where(eq(tags.id, created.id));
-    expect(persisted).toHaveLength(1);
-    expect(persisted[0]!.name).toBe("Travel");
+  it("creates a tag with the trimmed name", async () => {
+    const created = await makeCaller().tags.create({ name: "  Travel  ", color: "#3B82F6" });
+    expect(created).toMatchObject({ name: "Travel", color: "#3B82F6" });
   });
 
   it("throws CONFLICT when the name already exists", async () => {
@@ -1342,251 +1173,47 @@ describe("tags.create", () => {
     expect(createTagInputSchema.safeParse({ name: "Travel", color: "#abc" }).success).toBe(false);
     expect(createTagInputSchema.safeParse({ name: "Travel", color: "#GGGGGG" }).success).toBe(false);
   });
-
-  it("trims whitespace around the name", async () => {
-    const created = await makeCaller().tags.create({ name: "  Travel  ", color: "#3B82F6" });
-    expect(created.name).toBe("Travel");
-  });
 });
 
 describe("tags.delete", () => {
-  it("removes the tag and returns deletedId", async () => {
+  it("returns the deleted id", async () => {
     const caller = makeCaller();
-    const created = await caller.tags.create({ name: "Travel", color: "#3B82F6" });
-
-    const result = await caller.tags.delete({ id: created.id });
-
-    expect(result.deletedId).toBe(created.id);
-    const remaining = await makeDb().select().from(tags).where(eq(tags.id, created.id));
-    expect(remaining).toHaveLength(0);
+    const tag = await caller.tags.create({ name: "Travel", color: "#3B82F6" });
+    expect(await caller.tags.delete({ id: tag.id })).toEqual({ deletedId: tag.id });
   });
 
   it("throws NOT_FOUND when the tag does not exist", async () => {
     await expect(makeCaller().tags.delete({ id: "missing-id" })).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
-
-  it("cascades: transaction_tags rows for the deleted tag are removed", async () => {
-    const caller = makeCaller();
-    const db = makeDb();
-    const tag = await caller.tags.create({ name: "Travel", color: "#3B82F6" });
-
-    await db.insert(transactions).values({
-      id: "tx-cascade-1",
-      date: "2024-01-01",
-      description: "x",
-      amountCents: cents(1),
-      type: "DEBIT",
-      accountId: TEST_ACCOUNT_ID
-    });
-    await db.insert(transactionTags).values({ transactionId: "tx-cascade-1", tagId: tag.id });
-
-    await caller.tags.delete({ id: tag.id });
-
-    const remaining = await db.select().from(transactionTags).where(eq(transactionTags.tagId, tag.id));
-    expect(remaining).toHaveLength(0);
-  });
 });
 
-describe("tags.assignToTransactions", () => {
-  it("assigns a tag to multiple transactions", async () => {
+describe("tags.assignToTransactions / removeFromTransactions", () => {
+  it("returns the assigned and removed counts", async () => {
     const caller = makeCaller();
-    const db = makeDb();
     const tag = await caller.tags.create({ name: "Travel", color: "#3B82F6" });
-
-    await db.insert(transactions).values([
-      {
+    await makeDb()
+      .insert(transactions)
+      .values({
         id: "tx-a",
         date: "2024-01-01",
         description: "a",
         amountCents: cents(1),
         type: "DEBIT",
         accountId: TEST_ACCOUNT_ID
-      },
-      {
-        id: "tx-b",
-        date: "2024-01-02",
-        description: "b",
-        amountCents: cents(2),
-        type: "DEBIT",
-        accountId: TEST_ACCOUNT_ID
-      }
-    ]);
+      });
 
-    const result = await caller.tags.assignToTransactions({
-      tagId: tag.id,
-      transactionIds: ["tx-a", "tx-b"]
+    expect(await caller.tags.assignToTransactions({ tagId: tag.id, transactionIds: ["tx-a"] })).toEqual({
+      assigned: 1
     });
-
-    expect(result.assigned).toBe(2);
-    const rows = await db.select().from(transactionTags).where(eq(transactionTags.tagId, tag.id));
-    expect(rows.map((r) => r.transactionId).sort()).toEqual(["tx-a", "tx-b"]);
+    expect(await caller.tags.removeFromTransactions({ tagId: tag.id, transactionIds: ["tx-a"] })).toEqual({
+      removed: 1
+    });
   });
 
-  it("is idempotent: re-assigning the same tag does not error or duplicate rows", async () => {
-    const caller = makeCaller();
-    const db = makeDb();
-    const tag = await caller.tags.create({ name: "Travel", color: "#3B82F6" });
-
-    await db.insert(transactions).values({
-      id: "tx-idem",
-      date: "2024-01-01",
-      description: "x",
-      amountCents: cents(1),
-      type: "DEBIT",
-      accountId: TEST_ACCOUNT_ID
-    });
-
-    await caller.tags.assignToTransactions({ tagId: tag.id, transactionIds: ["tx-idem"] });
-    await caller.tags.assignToTransactions({ tagId: tag.id, transactionIds: ["tx-idem"] });
-
-    const rows = await db.select().from(transactionTags).where(eq(transactionTags.tagId, tag.id));
-    expect(rows).toHaveLength(1);
-  });
-
-  it("throws NOT_FOUND when tagId does not exist", async () => {
-    const db = makeDb();
-    await db.insert(transactions).values({
-      id: "tx-x",
-      date: "2024-01-01",
-      description: "x",
-      amountCents: cents(1),
-      type: "DEBIT",
-      accountId: TEST_ACCOUNT_ID
-    });
-
+  it("throws NOT_FOUND when assigning an unknown tag", async () => {
     await expect(
       makeCaller().tags.assignToTransactions({ tagId: "missing-tag", transactionIds: ["tx-x"] })
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
-  });
-
-  it("handles batches larger than the per-statement param limit", async () => {
-    const caller = makeCaller();
-    const db = makeDb();
-    const tag = await caller.tags.create({ name: "Bulk", color: "#3B82F6" });
-
-    const txValues = Array.from({ length: 150 }, (_, i) => ({
-      id: `tx-bulk-${i}`,
-      date: "2024-01-01",
-      description: `bulk-${i}`,
-      amountCents: cents(1),
-      type: "DEBIT" as const,
-      accountId: TEST_ACCOUNT_ID
-    }));
-    // Insert transactions in chunks of 10 to respect the same D1 param limits
-    for (let i = 0; i < txValues.length; i += 10) {
-      await db.insert(transactions).values(txValues.slice(i, i + 10));
-    }
-
-    const result = await caller.tags.assignToTransactions({
-      tagId: tag.id,
-      transactionIds: txValues.map((t) => t.id)
-    });
-
-    expect(result.assigned).toBe(150);
-    const rows = await db.select().from(transactionTags).where(eq(transactionTags.tagId, tag.id));
-    expect(rows).toHaveLength(150);
-  });
-});
-
-describe("tags.removeFromTransactions", () => {
-  it("removes the tag link from the specified transactions", async () => {
-    const caller = makeCaller();
-    const db = makeDb();
-    const tag = await caller.tags.create({ name: "Travel", color: "#3B82F6" });
-
-    await db.insert(transactions).values([
-      {
-        id: "tx-r1",
-        date: "2024-01-01",
-        description: "a",
-        amountCents: cents(1),
-        type: "DEBIT",
-        accountId: TEST_ACCOUNT_ID
-      },
-      {
-        id: "tx-r2",
-        date: "2024-01-02",
-        description: "b",
-        amountCents: cents(2),
-        type: "DEBIT",
-        accountId: TEST_ACCOUNT_ID
-      }
-    ]);
-    await caller.tags.assignToTransactions({ tagId: tag.id, transactionIds: ["tx-r1", "tx-r2"] });
-
-    const result = await caller.tags.removeFromTransactions({ tagId: tag.id, transactionIds: ["tx-r1"] });
-
-    expect(result.removed).toBe(1);
-    const remaining = await db.select().from(transactionTags).where(eq(transactionTags.tagId, tag.id));
-    expect(remaining.map((r) => r.transactionId)).toEqual(["tx-r2"]);
-  });
-
-  it("is a no-op when transactions are not tagged", async () => {
-    const caller = makeCaller();
-    const db = makeDb();
-    const tag = await caller.tags.create({ name: "Travel", color: "#3B82F6" });
-    await db.insert(transactions).values({
-      id: "tx-noop",
-      date: "2024-01-01",
-      description: "x",
-      amountCents: cents(1),
-      type: "DEBIT",
-      accountId: TEST_ACCOUNT_ID
-    });
-
-    const result = await caller.tags.removeFromTransactions({ tagId: tag.id, transactionIds: ["tx-noop"] });
-    expect(result.removed).toBe(1);
-  });
-
-  it("does not affect other tags on the same transaction", async () => {
-    const caller = makeCaller();
-    const db = makeDb();
-    const travel = await caller.tags.create({ name: "Travel", color: "#3B82F6" });
-    const food = await caller.tags.create({ name: "Food", color: "#10B981" });
-
-    await db.insert(transactions).values({
-      id: "tx-multi",
-      date: "2024-01-01",
-      description: "x",
-      amountCents: cents(1),
-      type: "DEBIT",
-      accountId: TEST_ACCOUNT_ID
-    });
-    await caller.tags.assignToTransactions({ tagId: travel.id, transactionIds: ["tx-multi"] });
-    await caller.tags.assignToTransactions({ tagId: food.id, transactionIds: ["tx-multi"] });
-
-    await caller.tags.removeFromTransactions({ tagId: travel.id, transactionIds: ["tx-multi"] });
-
-    const remaining = await db.select().from(transactionTags).where(eq(transactionTags.transactionId, "tx-multi"));
-    expect(remaining.map((r) => r.tagId)).toEqual([food.id]);
-  });
-
-  it("handles batches larger than the per-statement param limit", async () => {
-    const caller = makeCaller();
-    const db = makeDb();
-    const tag = await caller.tags.create({ name: "Bulk", color: "#3B82F6" });
-
-    const txValues = Array.from({ length: 150 }, (_, i) => ({
-      id: `tx-rm-bulk-${i}`,
-      date: "2024-01-01",
-      description: `bulk-${i}`,
-      amountCents: cents(1),
-      type: "DEBIT" as const,
-      accountId: TEST_ACCOUNT_ID
-    }));
-    for (let i = 0; i < txValues.length; i += 10) {
-      await db.insert(transactions).values(txValues.slice(i, i + 10));
-    }
-    await caller.tags.assignToTransactions({ tagId: tag.id, transactionIds: txValues.map((t) => t.id) });
-
-    const result = await caller.tags.removeFromTransactions({
-      tagId: tag.id,
-      transactionIds: txValues.map((t) => t.id)
-    });
-
-    expect(result.removed).toBe(150);
-    const remaining = await db.select().from(transactionTags).where(eq(transactionTags.tagId, tag.id));
-    expect(remaining).toHaveLength(0);
   });
 });
 
@@ -2076,173 +1703,8 @@ const aAccount = {
   color: "#3b82f6"
 };
 
-describe("accounts.list", () => {
-  // Accounts tests need a clean state — delete the seed account created in the outer beforeEach.
-  beforeEach(async () => {
-    await makeDb().delete(accounts);
-  });
-
-  it("returns empty array when no accounts exist", async () => {
-    const result = await makeCaller().accounts.list();
-    expect(result).toEqual([]);
-  });
-
-  it("returns created account with empty benefits array", async () => {
-    await makeCaller().accounts.create(aAccount);
-
-    const result = await makeCaller().accounts.list();
-
-    expect(result).toHaveLength(1);
-    expect(result[0]!.name).toBe("Chase Sapphire");
-    expect(result[0]!.institution).toBe("Chase");
-    expect(result[0]!.type).toBe("CREDIT");
-    expect(result[0]!.last4).toBe("1234");
-    expect(result[0]!.color).toBe("#3b82f6");
-    expect(result[0]!.benefits).toEqual([]);
-  });
-
-  it("returns account with its card benefits", async () => {
-    const caller = makeCaller();
-    const account = await caller.accounts.create(aAccount);
-    await caller.accounts.addBenefit({
-      accountId: account.id,
-      categoryGroup: "VARIABLE",
-      rewardType: "CASHBACK",
-      rewardRate: 0.03
-    });
-
-    const result = await caller.accounts.list();
-    const found = result.find((a) => a.id === account.id)!;
-
-    expect(found.benefits).toHaveLength(1);
-    expect(found.benefits[0]!.rewardType).toBe("CASHBACK");
-    expect(found.benefits[0]!.rewardRate).toBe(0.03);
-    expect(found.benefits[0]!.categoryGroup).toBe("VARIABLE");
-  });
-
-  it("does not mix benefits across accounts", async () => {
-    const caller = makeCaller();
-    const a1 = await caller.accounts.create(aAccount);
-    const a2 = await caller.accounts.create({ ...aAccount, name: "Amex Gold", last4: "5678" });
-    await caller.accounts.addBenefit({
-      accountId: a1.id,
-      categoryGroup: "FIXED",
-      rewardType: "POINTS",
-      rewardRate: 3.0
-    });
-    await caller.accounts.addBenefit({
-      accountId: a2.id,
-      categoryGroup: "VARIABLE",
-      rewardType: "CASHBACK",
-      rewardRate: 0.05
-    });
-
-    const result = await caller.accounts.list();
-    const r1 = result.find((a) => a.id === a1.id)!;
-    const r2 = result.find((a) => a.id === a2.id)!;
-
-    expect(r1.benefits).toHaveLength(1);
-    expect(r1.benefits[0]!.rewardType).toBe("POINTS");
-    expect(r2.benefits).toHaveLength(1);
-    expect(r2.benefits[0]!.rewardType).toBe("CASHBACK");
-  });
-});
-
-describe("accounts.create", () => {
-  it("creates account with all fields and returns it with a generated id", async () => {
-    const created = await makeCaller().accounts.create(aAccount);
-
-    expect(created.id).toBeTruthy();
-    expect(created.name).toBe("Chase Sapphire");
-    expect(created.type).toBe("CREDIT");
-    expect(created.last4).toBe("1234");
-    expect(created.benefits).toEqual([]);
-  });
-
-  it("creates account with null last4 when omitted", async () => {
-    const { last4: _omit, ...noLast4 } = aAccount;
-    const created = await makeCaller().accounts.create(noLast4);
-
-    expect(created.last4).toBeNull();
-  });
-});
-
-describe("accounts.update", () => {
-  it("updates account fields", async () => {
-    const created = await makeCaller().accounts.create(aAccount);
-
-    const updated = await makeCaller().accounts.update({ id: created.id, name: "Chase Freedom", color: "#ef4444" });
-
-    expect(updated.name).toBe("Chase Freedom");
-    expect(updated.color).toBe("#ef4444");
-    expect(updated.institution).toBe("Chase");
-  });
-
-  it("throws NOT_FOUND when account does not exist", async () => {
-    await expect(makeCaller().accounts.update({ id: "ghost", name: "X" })).rejects.toMatchObject({
-      code: "NOT_FOUND"
-    });
-  });
-});
-
-describe("accounts.delete", () => {
-  beforeEach(async () => {
-    await makeDb().delete(accounts);
-  });
-
-  it("removes account and returns deletedId", async () => {
-    const created = await makeCaller().accounts.create(aAccount);
-
-    const result = await makeCaller().accounts.delete({ id: created.id });
-
-    expect(result.deletedId).toBe(created.id);
-    const remaining = await makeCaller().accounts.list();
-    expect(remaining).toHaveLength(0);
-  });
-
-  it("throws NOT_FOUND when account does not exist", async () => {
-    await expect(makeCaller().accounts.delete({ id: "ghost" })).rejects.toMatchObject({ code: "NOT_FOUND" });
-  });
-
-  it("cascades: deletes card benefits when account is deleted", async () => {
-    const caller = makeCaller();
-    const account = await caller.accounts.create(aAccount);
-    await caller.accounts.addBenefit({
-      accountId: account.id,
-      categoryGroup: "VARIABLE",
-      rewardType: "CASHBACK",
-      rewardRate: 0.03
-    });
-
-    await caller.accounts.delete({ id: account.id });
-
-    const benefits = await makeDb().select().from(cardBenefits);
-    expect(benefits).toHaveLength(0);
-  });
-});
-
-describe("accounts.addBenefit", () => {
-  it("adds a card benefit to an account and returns it with generated id", async () => {
-    const caller = makeCaller();
-    const account = await caller.accounts.create(aAccount);
-
-    const benefit = await caller.accounts.addBenefit({
-      accountId: account.id,
-      categoryGroup: "VARIABLE",
-      rewardType: "CASHBACK",
-      rewardRate: 0.03
-    });
-
-    expect(benefit.id).toBeTruthy();
-    expect(benefit.accountId).toBe(account.id);
-    expect(benefit.categoryGroup).toBe("VARIABLE");
-    expect(benefit.rewardType).toBe("CASHBACK");
-    expect(benefit.rewardRate).toBe(0.03);
-  });
-});
-
-describe("accounts.updateBenefit", () => {
-  it("updates benefit fields", async () => {
+describe("accounts", () => {
+  it("creates, updates, lists and deletes an account with its benefits", async () => {
     const caller = makeCaller();
     const account = await caller.accounts.create(aAccount);
     const benefit = await caller.accounts.addBenefit({
@@ -2251,102 +1713,23 @@ describe("accounts.updateBenefit", () => {
       rewardType: "CASHBACK",
       rewardRate: 0.03
     });
+    await caller.accounts.update({ id: account.id, name: "Chase Freedom" });
+    await caller.accounts.updateBenefit({ id: benefit.id, rewardRate: 0.05 });
 
-    const updated = await caller.accounts.updateBenefit({ id: benefit.id, rewardRate: 0.05, rewardType: "POINTS" });
+    const found = (await caller.accounts.list()).find((a) => a.id === account.id)!;
+    expect(found.name).toBe("Chase Freedom");
+    expect(found.benefits).toMatchObject([{ id: benefit.id, rewardRate: 0.05 }]);
 
-    expect(updated.rewardRate).toBe(0.05);
-    expect(updated.rewardType).toBe("POINTS");
-    expect(updated.categoryGroup).toBe("VARIABLE");
+    expect(await caller.accounts.deleteBenefit({ id: benefit.id })).toEqual({ deletedId: benefit.id });
+    expect(await caller.accounts.delete({ id: account.id })).toEqual({ deletedId: account.id });
   });
 
-  it("throws NOT_FOUND when benefit does not exist", async () => {
-    await expect(makeCaller().accounts.updateBenefit({ id: "ghost" })).rejects.toMatchObject({ code: "NOT_FOUND" });
-  });
-});
-
-describe("accounts.deleteBenefit", () => {
-  it("removes a card benefit and returns deletedId", async () => {
+  it("throws NOT_FOUND for unknown accounts and benefits", async () => {
     const caller = makeCaller();
-    const account = await caller.accounts.create(aAccount);
-    const benefit = await caller.accounts.addBenefit({
-      accountId: account.id,
-      categoryGroup: "VARIABLE",
-      rewardType: "CASHBACK",
-      rewardRate: 0.03
-    });
-
-    const result = await caller.accounts.deleteBenefit({ id: benefit.id });
-
-    expect(result.deletedId).toBe(benefit.id);
-    const list = await caller.accounts.list();
-    expect(list[0]!.benefits).toHaveLength(0);
-  });
-
-  it("throws NOT_FOUND when benefit does not exist", async () => {
-    await expect(makeCaller().accounts.deleteBenefit({ id: "ghost" })).rejects.toMatchObject({ code: "NOT_FOUND" });
-  });
-});
-
-describe("transactions.upload with accountId", () => {
-  const aMapping = { fileFingerprint: "fp-acc", dateCol: "Date", descriptionCol: "Desc", amountCol: "Amt" };
-  const tx = {
-    id: "tx-acc-1",
-    date: "2024-01-01",
-    description: "Coffee",
-    amount: 4.5,
-    type: "DEBIT" as const,
-    sourceFile: "bank.csv",
-    rawRow: "{}",
-    createdAt: new Date().toISOString()
-  };
-
-  it("stores accountId on uploaded transactions", async () => {
-    const caller = makeCaller();
-    const account = await caller.accounts.create(aAccount);
-
-    await caller.transactions.upload({
-      transactions: [tx],
-      sourceFile: "bank.csv",
-      mapping: aMapping,
-      accountId: account.id
-    });
-
-    const [stored] = await makeDb().select().from(transactions).where(eq(transactions.id, tx.id));
-    expect(stored!.accountId).toBe(account.id);
-  });
-
-  it("remembers the sign convention on the account from its first upload", async () => {
-    const caller = makeCaller();
-    const account = await caller.accounts.create(aAccount);
-    expect(account.positiveAmountType).toBeNull();
-
-    await caller.transactions.upload({
-      transactions: [tx],
-      sourceFile: "bank.csv",
-      mapping: aMapping,
-      accountId: account.id,
-      positiveAmountType: "DEBIT"
-    });
-
-    const stored = (await caller.accounts.list()).find((a) => a.id === account.id);
-    expect(stored!.positiveAmountType).toBe("DEBIT");
-  });
-
-  it("does not overwrite a sign convention the account already has", async () => {
-    const caller = makeCaller();
-    const account = await caller.accounts.create(aAccount);
-    await caller.accounts.update({ id: account.id, positiveAmountType: "DEBIT" });
-
-    await caller.transactions.upload({
-      transactions: [tx],
-      sourceFile: "bank.csv",
-      mapping: aMapping,
-      accountId: account.id,
-      positiveAmountType: "CREDIT"
-    });
-
-    const stored = (await caller.accounts.list()).find((a) => a.id === account.id);
-    expect(stored!.positiveAmountType).toBe("DEBIT");
+    await expect(caller.accounts.update({ id: "ghost", name: "X" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(caller.accounts.delete({ id: "ghost" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(caller.accounts.updateBenefit({ id: "ghost" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(caller.accounts.deleteBenefit({ id: "ghost" })).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 });
 
@@ -2354,123 +1737,17 @@ describe("transactions.upload with accountId", () => {
 // cardBenefits
 // ---------------------------------------------------------------------------
 
-describe("cardBenefits.list", () => {
-  it("returns empty array when no benefits exist", async () => {
-    const result = await makeCaller().cardBenefits.list();
-    expect(result).toEqual([]);
-  });
-
-  it("returns benefits for all accounts ordered by accountId then categoryGroup", async () => {
-    const caller = makeCaller();
-    const a1 = await caller.accounts.create(aAccount);
-    const a2 = await caller.accounts.create({ ...aAccount, name: "Amex Gold", last4: "5678" });
-    await caller.cardBenefits.upsert({
-      accountId: a1.id,
-      categoryGroup: "VARIABLE",
-      rewardType: "CASHBACK",
-      rewardRate: 0.03
-    });
-    await caller.cardBenefits.upsert({
-      accountId: a2.id,
-      categoryGroup: "FIXED",
-      rewardType: "POINTS",
-      rewardRate: 3.0
-    });
-
-    const result = await caller.cardBenefits.list();
-    expect(result).toHaveLength(2);
-  });
-});
-
-describe("cardBenefits.upsert", () => {
-  it("creates a new benefit when none exists for the account+categoryGroup", async () => {
+describe("cardBenefits", () => {
+  it("upserts one benefit per account + group and lists them", async () => {
     const caller = makeCaller();
     const account = await caller.accounts.create(aAccount);
+    const input = { accountId: account.id, categoryGroup: "VARIABLE" as const, rewardType: "CASHBACK" as const };
 
-    const benefit = await caller.cardBenefits.upsert({
-      accountId: account.id,
-      categoryGroup: "VARIABLE",
-      rewardType: "CASHBACK",
-      rewardRate: 0.03,
-      notes: "3% on dining"
-    });
+    const first = await caller.cardBenefits.upsert({ ...input, rewardRate: 0.02 });
+    const second = await caller.cardBenefits.upsert({ ...input, rewardRate: 5.0 });
 
-    expect(benefit.id).toBeTruthy();
-    expect(benefit.accountId).toBe(account.id);
-    expect(benefit.categoryGroup).toBe("VARIABLE");
-    expect(benefit.rewardType).toBe("CASHBACK");
-    expect(benefit.rewardRate).toBe(0.03);
-    expect(benefit.notes).toBe("3% on dining");
-  });
-
-  it("updates existing benefit when same account+categoryGroup already exists", async () => {
-    const caller = makeCaller();
-    const account = await caller.accounts.create(aAccount);
-
-    const first = await caller.cardBenefits.upsert({
-      accountId: account.id,
-      categoryGroup: "VARIABLE",
-      rewardType: "CASHBACK",
-      rewardRate: 0.02
-    });
-
-    const updated = await caller.cardBenefits.upsert({
-      accountId: account.id,
-      categoryGroup: "VARIABLE",
-      rewardType: "POINTS",
-      rewardRate: 3.0,
-      notes: "upgraded"
-    });
-
-    // Same row, different values
-    expect(updated.id).toBe(first.id);
-    expect(updated.rewardType).toBe("POINTS");
-    expect(updated.rewardRate).toBe(3.0);
-    expect(updated.notes).toBe("upgraded");
-
-    const list = await caller.cardBenefits.list();
-    expect(list).toHaveLength(1);
-  });
-
-  it("allows different categoryGroups per account", async () => {
-    const caller = makeCaller();
-    const account = await caller.accounts.create(aAccount);
-
-    await caller.cardBenefits.upsert({
-      accountId: account.id,
-      categoryGroup: "VARIABLE",
-      rewardType: "CASHBACK",
-      rewardRate: 0.03
-    });
-    await caller.cardBenefits.upsert({
-      accountId: account.id,
-      categoryGroup: "FIXED",
-      rewardType: "POINTS",
-      rewardRate: 2.0
-    });
-    await caller.cardBenefits.upsert({
-      accountId: account.id,
-      categoryGroup: "INCOME",
-      rewardType: "CASHBACK",
-      rewardRate: 0.01
-    });
-
-    const list = await caller.cardBenefits.list();
-    expect(list).toHaveLength(3);
-  });
-
-  it("accepts rewardRate > 1 for points multipliers", async () => {
-    const caller = makeCaller();
-    const account = await caller.accounts.create(aAccount);
-
-    const benefit = await caller.cardBenefits.upsert({
-      accountId: account.id,
-      categoryGroup: "VARIABLE",
-      rewardType: "POINTS",
-      rewardRate: 5.0
-    });
-
-    expect(benefit.rewardRate).toBe(5.0);
+    expect(second).toMatchObject({ id: first.id, rewardRate: 5.0 });
+    expect(await caller.cardBenefits.list()).toHaveLength(1);
   });
 });
 

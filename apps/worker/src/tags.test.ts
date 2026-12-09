@@ -1,7 +1,19 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { getTagReportByName, listTagNames, openPnlDb } from "@pnl/db";
+import {
+  assignTag,
+  ConflictError,
+  createTag,
+  deleteTag,
+  getTagReport,
+  getTagReportByName,
+  listTagNames,
+  listTags,
+  NotFoundError,
+  openPnlDb,
+  removeTag
+} from "@pnl/db";
 import { accounts, cardBenefits, categories, fxRates, settings, tags, transactionTags, transactions } from "@pnl/types";
 
 const TEST_ACCOUNT_ID = "test-account-00000000-0000-0000-0000";
@@ -197,5 +209,179 @@ describe("getTagReportByName", () => {
     expect(cats).toContain("Food");
     expect(cats).toContain("Rent");
     expect(result!.report.totalSpend).toBe(250);
+  });
+});
+
+async function seedTransactions(ids: string[]) {
+  const rows = ids.map((id) => ({
+    id,
+    date: "2024-01-01",
+    description: id,
+    amountCents: 100,
+    type: "DEBIT" as const,
+    accountId: TEST_ACCOUNT_ID
+  }));
+  // 10 rows per insert keeps each statement under D1's bound-parameter limit.
+  for (let i = 0; i < rows.length; i += 10) {
+    await makeDb()
+      .insert(transactions)
+      .values(rows.slice(i, i + 10));
+  }
+}
+
+async function linkedTransactionIds(tagId: string): Promise<string[]> {
+  const rows = await makeDb().select().from(transactionTags);
+  return rows
+    .filter((r) => r.tagId === tagId)
+    .map((r) => r.transactionId)
+    .sort();
+}
+
+describe("listTags", () => {
+  it("returns empty array when no tags exist", async () => {
+    expect(await listTags(makeDb())).toEqual([]);
+  });
+
+  it("orders tags by name with per-tag transaction counts", async () => {
+    const db = makeDb();
+    const travel = await createTag(db, { name: "Travel", color: "#3B82F6" });
+    const food = await createTag(db, { name: "Food", color: "#10B981" });
+    await createTag(db, { name: "Work", color: "#F59E0B" });
+    await seedTransactions(["tx-1", "tx-2", "tx-3"]);
+    await assignTag(db, { tagId: travel.id, transactionIds: ["tx-1", "tx-2"] });
+    await assignTag(db, { tagId: food.id, transactionIds: ["tx-3"] });
+
+    const result = await listTags(db);
+
+    expect(result.map((t) => [t.name, t.transactionCount])).toEqual([
+      ["Food", 1],
+      ["Travel", 2],
+      ["Work", 0]
+    ]);
+    expect(result[1]).toMatchObject({ id: travel.id, color: "#3B82F6" });
+  });
+});
+
+describe("createTag", () => {
+  it("creates a tag with a generated id and createdAt", async () => {
+    const created = await createTag(makeDb(), { name: "Travel", color: "#3B82F6" });
+
+    expect(created.id).toBeTruthy();
+    expect(created.createdAt).toBeTruthy();
+    expect(created).toMatchObject({ name: "Travel", color: "#3B82F6" });
+    expect(await listTagNames(makeDb())).toEqual(["Travel"]);
+  });
+
+  it("throws ConflictError when the name already exists", async () => {
+    const db = makeDb();
+    await createTag(db, { name: "Travel", color: "#3B82F6" });
+
+    await expect(createTag(db, { name: "Travel", color: "#FF0000" })).rejects.toBeInstanceOf(ConflictError);
+  });
+});
+
+describe("deleteTag", () => {
+  it("removes the tag and its transaction links", async () => {
+    const db = makeDb();
+    const tag = await createTag(db, { name: "Travel", color: "#3B82F6" });
+    await seedTransactions(["tx-1"]);
+    await assignTag(db, { tagId: tag.id, transactionIds: ["tx-1"] });
+
+    expect(await deleteTag(db, tag.id)).toEqual({ deletedId: tag.id });
+    expect(await listTags(db)).toEqual([]);
+    expect(await linkedTransactionIds(tag.id)).toEqual([]);
+  });
+
+  it("throws NotFoundError for an unknown tag", async () => {
+    await expect(deleteTag(makeDb(), "missing-id")).rejects.toBeInstanceOf(NotFoundError);
+  });
+});
+
+describe("assignTag", () => {
+  it("links the tag to every given transaction", async () => {
+    const db = makeDb();
+    const tag = await createTag(db, { name: "Travel", color: "#3B82F6" });
+    await seedTransactions(["tx-a", "tx-b"]);
+
+    expect(await assignTag(db, { tagId: tag.id, transactionIds: ["tx-a", "tx-b"] })).toEqual({ assigned: 2 });
+    expect(await linkedTransactionIds(tag.id)).toEqual(["tx-a", "tx-b"]);
+  });
+
+  it("is idempotent", async () => {
+    const db = makeDb();
+    const tag = await createTag(db, { name: "Travel", color: "#3B82F6" });
+    await seedTransactions(["tx-1"]);
+
+    await assignTag(db, { tagId: tag.id, transactionIds: ["tx-1"] });
+    await assignTag(db, { tagId: tag.id, transactionIds: ["tx-1"] });
+
+    expect(await linkedTransactionIds(tag.id)).toEqual(["tx-1"]);
+  });
+
+  it("throws NotFoundError for an unknown tag", async () => {
+    await seedTransactions(["tx-1"]);
+    await expect(assignTag(makeDb(), { tagId: "missing", transactionIds: ["tx-1"] })).rejects.toBeInstanceOf(
+      NotFoundError
+    );
+  });
+
+  it("handles more transactions than fit in one statement", async () => {
+    const db = makeDb();
+    const tag = await createTag(db, { name: "Bulk", color: "#3B82F6" });
+    const ids = Array.from({ length: 150 }, (_, i) => `tx-bulk-${i}`);
+    await seedTransactions(ids);
+
+    expect(await assignTag(db, { tagId: tag.id, transactionIds: ids })).toEqual({ assigned: 150 });
+    expect(await linkedTransactionIds(tag.id)).toHaveLength(150);
+  });
+});
+
+describe("removeTag", () => {
+  it("unlinks only the given transactions from only that tag", async () => {
+    const db = makeDb();
+    const travel = await createTag(db, { name: "Travel", color: "#3B82F6" });
+    const food = await createTag(db, { name: "Food", color: "#10B981" });
+    await seedTransactions(["tx-1", "tx-2"]);
+    await assignTag(db, { tagId: travel.id, transactionIds: ["tx-1", "tx-2"] });
+    await assignTag(db, { tagId: food.id, transactionIds: ["tx-1"] });
+
+    expect(await removeTag(db, { tagId: travel.id, transactionIds: ["tx-1"] })).toEqual({ removed: 1 });
+    expect(await linkedTransactionIds(travel.id)).toEqual(["tx-2"]);
+    expect(await linkedTransactionIds(food.id)).toEqual(["tx-1"]);
+  });
+
+  it("is a no-op for transactions that are not tagged", async () => {
+    const db = makeDb();
+    const tag = await createTag(db, { name: "Travel", color: "#3B82F6" });
+    await seedTransactions(["tx-1"]);
+
+    expect(await removeTag(db, { tagId: tag.id, transactionIds: ["tx-1"] })).toEqual({ removed: 1 });
+  });
+
+  it("handles more transactions than fit in one statement", async () => {
+    const db = makeDb();
+    const tag = await createTag(db, { name: "Bulk", color: "#3B82F6" });
+    const ids = Array.from({ length: 150 }, (_, i) => `tx-rm-${i}`);
+    await seedTransactions(ids);
+    await assignTag(db, { tagId: tag.id, transactionIds: ids });
+
+    expect(await removeTag(db, { tagId: tag.id, transactionIds: ids })).toEqual({ removed: 150 });
+    expect(await linkedTransactionIds(tag.id)).toEqual([]);
+  });
+});
+
+describe("getTagReport", () => {
+  it("builds the report for a tag id", async () => {
+    const db = makeDb();
+    const tag = await createTag(db, { name: "Travel", color: "#3B82F6" });
+
+    const report = await getTagReport(db, tag.id);
+
+    expect(report.tag).toEqual(tag);
+    expect(report.transactions).toEqual([]);
+  });
+
+  it("throws NotFoundError for an unknown tag", async () => {
+    await expect(getTagReport(makeDb(), "missing")).rejects.toBeInstanceOf(NotFoundError);
   });
 });

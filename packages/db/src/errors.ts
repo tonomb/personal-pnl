@@ -15,3 +15,15 @@ export class ConflictError extends Error {
     this.name = "ConflictError";
   }
 }
+
+/**
+ * True when a write failed on a UNIQUE constraint over `table.column`. Internal:
+ * the only place that knows how the driver phrases it (D1 wraps the SQLite
+ * error as `cause`).
+ */
+export function isUniqueViolation(err: unknown, table: string, column: string): boolean {
+  const messages = [err, err instanceof Error ? err.cause : undefined]
+    .filter((e): e is Error => e instanceof Error)
+    .map((e) => e.message);
+  return messages.some((m) => m.includes("UNIQUE constraint failed") && m.includes(`${table}.${column}`));
+}

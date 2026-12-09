@@ -255,29 +255,33 @@ erDiagram
     }
 
     TRANSACTIONS {
-        text id PK "UUID"
-        text date
-        text description
-        real amount
-        text type "DEBIT | CREDIT"
-        text categoryId FK
+        text id PK "opaque UUID, not the identity"
+        text accountId FK,UK "natural key (ADR-0005)"
+        text date UK "natural key, YYYY-MM-DD"
+        text description UK "natural key"
+        int amountCents UK "natural key, positive cents (ADR-0001)"
+        int occurrence UK "natural key, 1-based among identical rows of one Statement"
+        text type "DEBIT | CREDIT, provenance only (ADR-0002)"
+        int categoryId FK
         text sourceFile
-        text rawRow
+        text rawRow "JSON"
         text createdAt
     }
 
     COLUMN_MAPPINGS {
-        text id PK
-        text fileFingerprint UK
+        int id PK
+        text fileFingerprint UK "hash of the sorted headers"
         text dateCol
         text descriptionCol
-        text amountCol
-        text debitCol
-        text creditCol
+        text amountCol "single-Amount mappings"
+        text debitCol "Debit/Credit mappings"
+        text creditCol "Debit/Credit mappings"
     }
 
     CATEGORIES ||--o{ TRANSACTIONS : "categorizes"
 ```
+
+A Transaction's identity is its natural key `(accountId, date, description, amountCents, occurrence)`, a unique index (`transactions_natural_key_unq`); ingest skips rows that collide with it (ADR-0005). The `id` is an opaque UUID used only to reference a row.
 
 ---
 

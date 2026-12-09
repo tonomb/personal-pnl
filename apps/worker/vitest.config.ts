@@ -15,6 +15,8 @@ export default defineWorkersProject(async () => {
           // always run against local D1 emulation, never the real remote database.
           remoteBindings: false,
           miniflare: {
+            // A second, empty D1 so the migration test can apply migrations one by one.
+            d1Databases: { MIGRATION_TEST_DB: { id: "migration-test" } },
             bindings: {
               ENVIRONMENT: "VITEST",
               TEST_MIGRATIONS: JSON.stringify(migrations)

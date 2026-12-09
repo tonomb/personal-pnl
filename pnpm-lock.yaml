@@ -91,7 +91,7 @@ importers:
         version: link:../../packages/hono-helpers
       agents:
         specifier: 0.11.5
-        version: 0.11.5(@babel/core@7.28.5)(@babel/runtime@7.29.2)(@cloudflare/workers-types@4.20260127.0)(ai@6.0.168(zod@4.1.12))(react@18.3.1)(rolldown@1.0.0-rc.17)(vite@6.3.5(@types/node@22.15.27)(jiti@2.6.1)(lightningcss@1.32.0)(tsx@4.20.6)(yaml@2.8.1))(zod@4.1.12)
+        version: 0.11.5(@babel/core@7.28.5)(@babel/runtime@7.29.2)(@cloudflare/workers-types@4.20260127.0)(ai@6.0.168(zod@4.1.12))(react@18.3.1)(rolldown@1.0.0-rc.17)(zod@4.1.12)
       hono:
         specifier: 4.9.11
         version: 4.9.11
@@ -135,6 +135,9 @@ importers:
       '@pnl/money':
         specifier: workspace:*
         version: link:../../packages/money
+      '@pnl/statement':
+        specifier: workspace:*
+        version: link:../../packages/statement
       '@pnl/types':
         specifier: workspace:*
         version: link:../../packages/types
@@ -159,9 +162,6 @@ importers:
       clsx:
         specifier: 2.1.1
         version: 2.1.1
-      date-fns:
-        specifier: 4.1.0
-        version: 4.1.0
       lucide-react:
         specifier: 1.7.0
         version: 1.7.0(react@18.3.1)
@@ -320,6 +320,9 @@ importers:
       '@pnl/money':
         specifier: workspace:*
         version: link:../money
+      '@pnl/statement':
+        specifier: workspace:*
+        version: link:../statement
       '@pnl/types':
         specifier: workspace:*
         version: link:../types
@@ -476,6 +479,31 @@ importers:
       decimal.js:
         specifier: 10.5.0
         version: 10.5.0
+    devDependencies:
+      '@repo/eslint-config':
+        specifier: workspace:*
+        version: link:../eslint-config
+      '@repo/tools':
+        specifier: workspace:*
+        version: link:../tools
+      '@repo/typescript-config':
+        specifier: workspace:*
+        version: link:../typescript-config
+      vitest:
+        specifier: 3.2.4
+        version: 3.2.4(@types/node@22.15.27)(jiti@2.6.1)(jsdom@29.0.2(@noble/hashes@1.8.0))(lightningcss@1.32.0)(msw@2.13.2(@types/node@22.15.27)(typescript@5.9.2))(tsx@4.20.6)(yaml@2.8.1)
+
+  packages/statement:
+    dependencies:
+      '@pnl/money':
+        specifier: workspace:*
+        version: link:../money
+      '@pnl/types':
+        specifier: workspace:*
+        version: link:../types
+      date-fns:
+        specifier: 4.1.0
+        version: 4.1.0
     devDependencies:
       '@repo/eslint-config':
         specifier: workspace:*
@@ -8845,14 +8873,13 @@ snapshots:
   '@rolldown/binding-win32-x64-msvc@1.0.0-rc.17':
     optional: true
 
-  '@rolldown/plugin-babel@0.2.3(@babel/core@7.28.5)(@babel/runtime@7.29.2)(rolldown@1.0.0-rc.17)(vite@6.3.5(@types/node@22.15.27)(jiti@2.6.1)(lightningcss@1.32.0)(tsx@4.20.6)(yaml@2.8.1))':
+  '@rolldown/plugin-babel@0.2.3(@babel/core@7.28.5)(@babel/runtime@7.29.2)(rolldown@1.0.0-rc.17)':
     dependencies:
       '@babel/core': 7.28.5
       picomatch: 4.0.4
       rolldown: 1.0.0-rc.17
     optionalDependencies:
       '@babel/runtime': 7.29.2
-      vite: 6.3.5(@types/node@22.15.27)(jiti@2.6.1)(lightningcss@1.32.0)(tsx@4.20.6)(yaml@2.8.1)
 
   '@rolldown/pluginutils@1.0.0-beta.9': {}
 
@@ -9555,12 +9582,12 @@ snapshots:
 
   agent-base@7.1.3: {}
 
-  agents@0.11.5(@babel/core@7.28.5)(@babel/runtime@7.29.2)(@cloudflare/workers-types@4.20260127.0)(ai@6.0.168(zod@4.1.12))(react@18.3.1)(rolldown@1.0.0-rc.17)(vite@6.3.5(@types/node@22.15.27)(jiti@2.6.1)(lightningcss@1.32.0)(tsx@4.20.6)(yaml@2.8.1))(zod@4.1.12):
+  agents@0.11.5(@babel/core@7.28.5)(@babel/runtime@7.29.2)(@cloudflare/workers-types@4.20260127.0)(ai@6.0.168(zod@4.1.12))(react@18.3.1)(rolldown@1.0.0-rc.17)(zod@4.1.12):
     dependencies:
       '@babel/plugin-proposal-decorators': 7.29.0(@babel/core@7.28.5)
       '@cfworker/json-schema': 4.1.1
       '@modelcontextprotocol/sdk': 1.29.0(@cfworker/json-schema@4.1.1)(zod@4.1.12)
-      '@rolldown/plugin-babel': 0.2.3(@babel/core@7.28.5)(@babel/runtime@7.29.2)(rolldown@1.0.0-rc.17)(vite@6.3.5(@types/node@22.15.27)(jiti@2.6.1)(lightningcss@1.32.0)(tsx@4.20.6)(yaml@2.8.1))
+      '@rolldown/plugin-babel': 0.2.3(@babel/core@7.28.5)(@babel/runtime@7.29.2)(rolldown@1.0.0-rc.17)
       ai: 6.0.168(zod@4.1.12)
       cron-schedule: 6.0.0
       mimetext: 3.0.28
@@ -9570,8 +9597,6 @@ snapshots:
       react: 18.3.1
       yargs: 18.0.0
       zod: 4.1.12
-    optionalDependencies:
-      vite: 6.3.5(@types/node@22.15.27)(jiti@2.6.1)(lightningcss@1.32.0)(tsx@4.20.6)(yaml@2.8.1)
     transitivePeerDependencies:
       - '@babel/core'
       - '@babel/plugin-transform-runtime'
@@ -13474,7 +13499,7 @@ snapshots:
       expect-type: 1.2.1
       magic-string: 0.30.21
       pathe: 2.0.3
-      picomatch: 4.0.4
+      picomatch: 4.0.7
       std-env: 3.9.0
       tinybench: 2.9.0
       tinyexec: 0.3.2

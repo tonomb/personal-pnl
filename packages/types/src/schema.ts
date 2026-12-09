@@ -50,26 +50,42 @@ export const categories = sqliteTable("categories", {
   sortOrder: integer("sort_order").notNull().default(0)
 });
 
-export const transactions = sqliteTable("transactions", {
-  id: text("id").primaryKey(), // UUID
-  date: text("date").notNull(), // YYYY-MM-DD
-  description: text("description").notNull(),
-  // Positive integer minor units in the account's currency (ADR-0001).
-  // Direction is NOT encoded here — the category's groupType decides it (ADR-0002).
-  amountCents: integer("amount_cents").notNull(),
-  // Bank-reported direction, kept as provenance only; unreliable across
-  // statement formats and never used to decide P&L direction (ADR-0002).
-  type: text("type", { enum: ["DEBIT", "CREDIT"] }).notNull(),
-  categoryId: integer("category_id").references(() => categories.id, { onDelete: "set null" }),
-  accountId: text("account_id")
-    .notNull()
-    .references(() => accounts.id, { onDelete: "cascade" }),
-  sourceFile: text("source_file"),
-  rawRow: text("raw_row"), // JSON text
-  createdAt: text("created_at")
-    .$defaultFn(() => new Date().toISOString())
-    .notNull()
-});
+export const transactions = sqliteTable(
+  "transactions",
+  {
+    id: text("id").primaryKey(), // opaque UUID; identity is the natural key below (ADR-0005)
+    date: text("date").notNull(), // YYYY-MM-DD
+    description: text("description").notNull(),
+    // Positive integer minor units in the account's currency (ADR-0001).
+    // Direction is NOT encoded here — the category's groupType decides it (ADR-0002).
+    amountCents: integer("amount_cents").notNull(),
+    // Bank-reported direction, kept as provenance only; unreliable across
+    // statement formats and never used to decide P&L direction (ADR-0002).
+    type: text("type", { enum: ["DEBIT", "CREDIT"] }).notNull(),
+    categoryId: integer("category_id").references(() => categories.id, { onDelete: "set null" }),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    // 1-based position among identical rows (date, description, cents) of one
+    // Statement, so equal charges on one day are separate Transactions (ADR-0005).
+    occurrence: integer("occurrence").notNull().default(1),
+    sourceFile: text("source_file"),
+    rawRow: text("raw_row"), // JSON text
+    createdAt: text("created_at")
+      .$defaultFn(() => new Date().toISOString())
+      .notNull()
+  },
+  // A Transaction's identity (ADR-0005): ingest skips rows that collide with it.
+  (table) => [
+    unique("transactions_natural_key_unq").on(
+      table.accountId,
+      table.date,
+      table.description,
+      table.amountCents,
+      table.occurrence
+    )
+  ]
+);
 
 export const tags = sqliteTable("tags", {
   id: text("id").primaryKey(), // nanoid
@@ -206,16 +222,6 @@ export const selectCategorySchema = createSelectSchema(categories);
 export const insertTransactionSchema = createInsertSchema(transactions);
 export const selectTransactionSchema = createSelectSchema(transactions);
 
-// Upload rows arrive in major units (`amount`); the server converts to
-// amountCents at the ingestion boundary (ADR-0001). accountId is omitted —
-// the upload endpoint assigns it from the outer accountId field.
-export const transactionInputSchema = insertTransactionSchema.omit({ accountId: true, amountCents: true }).extend({
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD"),
-  amount: z.number().positive("Amount must be positive")
-});
-
-export type TransactionUpload = z.infer<typeof transactionInputSchema>;
-
 export const updateSettingsInputSchema = z.object({
   baseCurrency: currencyCodeSchema
 });
@@ -228,8 +234,43 @@ export const upsertFxRateInputSchema = z.object({
 
 export const deleteFxRateInputSchema = z.object({ id: z.number().int() });
 
-export const insertColumnMappingSchema = createInsertSchema(columnMappings);
-export const selectColumnMappingSchema = createSelectSchema(columnMappings);
+// A Statement's column mapping: which header holds each field. Single-Amount
+// Statements need a Sign Convention; Debit/Credit Statements never do. The
+// storage table keeps nullable columns; only @pnl/db converts to and from it.
+const mappedColumnSchema = z.string().min(1);
+export const columnMappingSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("amount"),
+    date: mappedColumnSchema,
+    description: mappedColumnSchema,
+    amount: mappedColumnSchema
+  }),
+  z.object({
+    kind: z.literal("debit-credit"),
+    date: mappedColumnSchema,
+    description: mappedColumnSchema,
+    debit: mappedColumnSchema,
+    credit: mappedColumnSchema
+  })
+]);
+export type ColumnMapping = z.infer<typeof columnMappingSchema>;
+
+/** A Statement's header row; the server fingerprints it to find a saved column mapping. */
+export const statementHeadersSchema = z.array(z.string());
+
+// One Statement upload. The browser only reads the file; the server reads its
+// rows into Transactions (`@pnl/statement`) and decides identity (ADR-0005).
+export const transactionUploadInputSchema = z.object({
+  accountId: z.string().min(1),
+  fileName: z.string(),
+  headers: statementHeadersSchema,
+  /** Data rows in file order, header → cell text; row 1 is the first row under the header. */
+  rows: z.array(z.record(z.string(), z.string())),
+  mapping: columnMappingSchema,
+  // Sent when a single-Amount upload had to ask what a positive amount means;
+  // the Account's stored Sign Convention always wins over it.
+  signConvention: transactionTypeSchema.optional()
+});
 
 export const insertTagSchema = createInsertSchema(tags);
 export const selectTagSchema = createSelectSchema(tags);
@@ -351,7 +392,6 @@ export type UpdateCardBenefitInput = z.input<typeof updateCardBenefitInputSchema
 export type CreateTagInput = z.input<typeof createTagInputSchema>;
 export type TagLinkInput = z.input<typeof assignTagInputSchema>;
 export type CategorizeInput = z.input<typeof categorizeInputSchema>;
-export type ColumnMappingInput = z.input<typeof insertColumnMappingSchema>;
 
 export const pnlGetReportInputSchema = z.object({
   year: z.number().int().min(2000).max(2100)
@@ -387,9 +427,6 @@ export type NewTransaction = typeof transactions.$inferInsert;
 export type Settings = typeof settings.$inferSelect;
 export type FxRate = typeof fxRates.$inferSelect;
 export type NewFxRate = typeof fxRates.$inferInsert;
-
-export type ColumnMapping = typeof columnMappings.$inferSelect;
-export type NewColumnMapping = typeof columnMappings.$inferInsert;
 
 export type Tag = typeof tags.$inferSelect;
 export type NewTag = typeof tags.$inferInsert;

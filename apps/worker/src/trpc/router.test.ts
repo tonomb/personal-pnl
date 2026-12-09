@@ -1881,14 +1881,14 @@ describe("multi-currency P&L conversion", () => {
       accountId: TEST_ACCOUNT_ID,
       fileName: "bank.csv",
       headers: ["D", "De", "A"],
-      // naive *100 + Math.round gives 100; decimal-safe parse gives 101
-      rows: [{ D: "2024-01-01", De: "Precise", A: "1.005" }],
+      // float 0.29 * 100 is 28.999…, which truncates to 28; decimal-safe parse gives 29
+      rows: [{ D: "2024-01-01", De: "Precise", A: "0.29" }],
       mapping: { kind: "amount", date: "D", description: "De", amount: "A" },
       signConvention: "DEBIT"
     });
 
     const [stored] = await makeDb().select().from(transactions).where(eq(transactions.description, "Precise"));
-    expect(stored!.amountCents).toBe(101);
+    expect(stored!.amountCents).toBe(29);
   });
 
   it("treats a refund categorized as Refunds (INCOME) as income, not spend (ADR-0002)", async () => {

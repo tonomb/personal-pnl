@@ -5,15 +5,15 @@ import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ColumnMapper, type MappingState } from "@/components/upload/ColumnMapper";
+import { ColumnMapper } from "@/components/upload/ColumnMapper";
 import { DropZone } from "@/components/upload/DropZone";
 import { RawPreviewPanel } from "@/components/upload/RawPreviewPanel";
 import { SheetSelector } from "@/components/upload/SheetSelector";
-import { generateFingerprint, generateTransactionId, normalizeDate, parseAmount, parseDebitCredit } from "@/lib/csv";
+import { generateTransactionId, normalizeDate, parseAmount, parseDebitCredit } from "@/lib/csv";
 import { getSheetNames, getSheetPreviewRows, xlsxToCsvString } from "@/lib/xlsx";
 import { trpc } from "@/lib/trpc";
 
-import type { NewColumnMapping, TransactionType, TransactionUpload } from "@pnl/types";
+import type { ColumnMapping, TransactionType, TransactionUpload } from "@pnl/types";
 
 // ---------------------------------------------------------------------------
 // File status discriminated union
@@ -25,13 +25,13 @@ type FileStatus =
       phase: "mapping";
       headers: string[];
       rawRows: Array<Record<string, string>>;
-      fingerprint: string;
-      suggestedMapping?: MappingState;
+      suggestedMapping?: ColumnMapping;
     }
   | {
       phase: "ready";
       transactions: TransactionUpload[];
-      mapping: NewColumnMapping;
+      headers: string[];
+      mapping: ColumnMapping;
       accountId: string;
       positiveAmountType?: TransactionType;
     }
@@ -63,7 +63,7 @@ const BADGE_VARIANTS: Record<FileStatus["phase"], "default" | "secondary" | "des
 
 function buildTransactions(
   rawRows: Array<Record<string, string>>,
-  mapping: MappingState,
+  mapping: ColumnMapping,
   sourceFile: string,
   accountId: string,
   positiveAmountType?: TransactionType
@@ -73,8 +73,8 @@ function buildTransactions(
   const badDateRows: string[] = [];
 
   for (const row of rawRows) {
-    const rawDate = (row[mapping.dateCol!] ?? "").trim();
-    const description = (row[mapping.descriptionCol!] ?? "").trim();
+    const rawDate = (row[mapping.date] ?? "").trim();
+    const description = (row[mapping.description] ?? "").trim();
     if (!rawDate || !description) continue;
 
     const date = normalizeDate(rawDate);
@@ -86,13 +86,13 @@ function buildTransactions(
     let amount: number;
     let type: "DEBIT" | "CREDIT";
 
-    if (mapping.useDebitCredit) {
-      const parsed = parseDebitCredit(row[mapping.debitCol!] ?? "", row[mapping.creditCol!] ?? "");
+    if (mapping.kind === "debit-credit") {
+      const parsed = parseDebitCredit(row[mapping.debit] ?? "", row[mapping.credit] ?? "");
       if (!parsed) continue;
       amount = parsed.amount;
       type = parsed.type;
     } else {
-      const parsed = parseAmount(row[mapping.amountCol!] ?? "0", positiveAmountType);
+      const parsed = parseAmount(row[mapping.amount] ?? "0", positiveAmountType);
       amount = parsed.amount;
       type = parsed.type;
     }
@@ -118,17 +118,6 @@ function buildTransactions(
   }
 
   return { transactions: result, badDateRows };
-}
-
-function toDbMapping(mapping: MappingState, fingerprint: string): NewColumnMapping {
-  return {
-    fileFingerprint: fingerprint,
-    dateCol: mapping.dateCol!,
-    descriptionCol: mapping.descriptionCol!,
-    amountCol: mapping.amountCol ?? null,
-    debitCol: mapping.debitCol ?? null,
-    creditCol: mapping.creditCol ?? null
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -169,27 +158,14 @@ export function UploadPage() {
   }
 
   async function applyParsedRows(file: File, data: Array<Record<string, string>>, headers: string[]) {
-    const fingerprint = generateFingerprint(headers);
-
-    let existing = null;
+    let suggestedMapping: ColumnMapping | undefined;
     try {
-      existing = await utils.transactions.getMapping.fetch({ fingerprint }, { staleTime: 0 });
+      suggestedMapping = (await utils.transactions.getMapping.fetch({ headers }, { staleTime: 0 })) ?? undefined;
     } catch {
-      // worker not reachable — treat as unknown fingerprint
+      // worker not reachable — treat the layout as new
     }
 
-    const suggestedMapping: MappingState | undefined = existing
-      ? {
-          dateCol: existing.dateCol,
-          descriptionCol: existing.descriptionCol,
-          amountCol: existing.amountCol ?? undefined,
-          debitCol: existing.debitCol ?? undefined,
-          creditCol: existing.creditCol ?? undefined,
-          useDebitCredit: Boolean(existing.debitCol && existing.creditCol)
-        }
-      : undefined;
-
-    updateFile(file.name, { phase: "mapping", headers, rawRows: data, fingerprint, suggestedMapping });
+    updateFile(file.name, { phase: "mapping", headers, rawRows: data, suggestedMapping });
   }
 
   async function parseCsvAndContinue(csvStringOrFile: string | File, file: File) {
@@ -284,7 +260,7 @@ export function UploadPage() {
 
   function handleMappingConfirm(
     fileName: string,
-    mapping: MappingState,
+    mapping: ColumnMapping,
     accountId: string,
     positiveAmountType?: TransactionType
   ) {
@@ -298,8 +274,14 @@ export function UploadPage() {
       accountId,
       positiveAmountType
     );
-    const dbMapping = toDbMapping(mapping, status.fingerprint);
-    updateFile(fileName, { phase: "ready", transactions: txs, mapping: dbMapping, accountId, positiveAmountType });
+    updateFile(fileName, {
+      phase: "ready",
+      transactions: txs,
+      headers: status.headers,
+      mapping,
+      accountId,
+      positiveAmountType
+    });
     if (positiveAmountType) {
       setPendingSignConventions((prev) => new Map(prev).set(accountId, positiveAmountType));
     }
@@ -322,6 +304,7 @@ export function UploadPage() {
         const result = await uploadMutation.mutateAsync({
           transactions: status.transactions,
           sourceFile: fileName,
+          headers: status.headers,
           mapping: status.mapping,
           accountId: status.accountId,
           positiveAmountType: status.positiveAmountType

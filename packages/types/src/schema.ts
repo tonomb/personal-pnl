@@ -228,8 +228,29 @@ export const upsertFxRateInputSchema = z.object({
 
 export const deleteFxRateInputSchema = z.object({ id: z.number().int() });
 
-export const insertColumnMappingSchema = createInsertSchema(columnMappings);
-export const selectColumnMappingSchema = createSelectSchema(columnMappings);
+// A Statement's column mapping: which header holds each field. Single-Amount
+// Statements need a Sign Convention; Debit/Credit Statements never do. The
+// storage table keeps nullable columns; only @pnl/db converts to and from it.
+const mappedColumnSchema = z.string().min(1);
+export const columnMappingSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("amount"),
+    date: mappedColumnSchema,
+    description: mappedColumnSchema,
+    amount: mappedColumnSchema
+  }),
+  z.object({
+    kind: z.literal("debit-credit"),
+    date: mappedColumnSchema,
+    description: mappedColumnSchema,
+    debit: mappedColumnSchema,
+    credit: mappedColumnSchema
+  })
+]);
+export type ColumnMapping = z.infer<typeof columnMappingSchema>;
+
+/** A Statement's header row; the server fingerprints it to find a saved column mapping. */
+export const statementHeadersSchema = z.array(z.string());
 
 export const insertTagSchema = createInsertSchema(tags);
 export const selectTagSchema = createSelectSchema(tags);
@@ -351,7 +372,6 @@ export type UpdateCardBenefitInput = z.input<typeof updateCardBenefitInputSchema
 export type CreateTagInput = z.input<typeof createTagInputSchema>;
 export type TagLinkInput = z.input<typeof assignTagInputSchema>;
 export type CategorizeInput = z.input<typeof categorizeInputSchema>;
-export type ColumnMappingInput = z.input<typeof insertColumnMappingSchema>;
 
 export const pnlGetReportInputSchema = z.object({
   year: z.number().int().min(2000).max(2100)
@@ -387,9 +407,6 @@ export type NewTransaction = typeof transactions.$inferInsert;
 export type Settings = typeof settings.$inferSelect;
 export type FxRate = typeof fxRates.$inferSelect;
 export type NewFxRate = typeof fxRates.$inferInsert;
-
-export type ColumnMapping = typeof columnMappings.$inferSelect;
-export type NewColumnMapping = typeof columnMappings.$inferInsert;
 
 export type Tag = typeof tags.$inferSelect;
 export type NewTag = typeof tags.$inferInsert;

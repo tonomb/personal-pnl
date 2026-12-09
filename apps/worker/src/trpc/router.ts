@@ -54,11 +54,12 @@ import {
   deleteCategoryInputSchema,
   deleteFxRateInputSchema,
   deleteTagInputSchema,
-  insertColumnMappingSchema,
+  columnMappingSchema,
   pnlGetKpisInputSchema,
   pnlGetMonthInputSchema,
   pnlGetReportInputSchema,
   removeTagInputSchema,
+  statementHeadersSchema,
   tagGetReportByNameInputSchema,
   tagGetReportInputSchema,
   transactionGroupedInputSchema,
@@ -238,15 +239,16 @@ export const appRouter = router({
     }),
 
     getMapping: publicProcedure
-      .input(z.object({ fingerprint: z.string() }))
-      .query(({ input, ctx }) => getColumnMapping(ctx.db, input.fingerprint)),
+      .input(z.object({ headers: statementHeadersSchema }))
+      .query(({ input, ctx }) => getColumnMapping(ctx.db, input.headers)),
 
     upload: publicProcedure
       .input(
         z.object({
           transactions: z.array(transactionInputSchema),
           sourceFile: z.string(),
-          mapping: insertColumnMappingSchema,
+          headers: statementHeadersSchema,
+          mapping: columnMappingSchema,
           accountId: z.string(),
           // Sent when a single-Amount-column upload had to ask how this bank
           // signs amounts; remembered on the account so later uploads don't ask.
@@ -259,12 +261,13 @@ export const appRouter = router({
           procedure: "transactions.upload",
           sourceFile: input.sourceFile,
           submittedCount: input.transactions.length,
-          fingerprint: input.mapping.fileFingerprint
+          mappingKind: input.mapping.kind
         };
 
         try {
           const { inserted, duplicates } = await ingestUpload(ctx.db, {
             transactions: input.transactions,
+            headers: input.headers,
             mapping: input.mapping,
             accountId: input.accountId,
             positiveAmountType: input.positiveAmountType

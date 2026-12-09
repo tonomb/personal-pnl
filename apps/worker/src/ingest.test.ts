@@ -15,12 +15,8 @@ function makeDb() {
   return openPnlDb(env.DB);
 }
 
-const aMapping = {
-  fileFingerprint: "bank-fp",
-  dateCol: "Date",
-  descriptionCol: "Description",
-  amountCol: "Amount"
-};
+const headers = ["Date", "Description", "Amount"];
+const aMapping = { kind: "amount" as const, date: "Date", description: "Description", amount: "Amount" };
 
 const tx1 = {
   id: "hash-1",
@@ -51,8 +47,28 @@ beforeEach(async () => {
 });
 
 describe("getColumnMapping", () => {
-  it("returns null for an unknown fingerprint", async () => {
-    expect(await getColumnMapping(makeDb(), "unknown")).toBeNull();
+  it("returns null for headers never uploaded", async () => {
+    expect(await getColumnMapping(makeDb(), ["Fecha", "Concepto", "Importe"])).toBeNull();
+  });
+
+  it("finds a Debit/Credit mapping saved before fingerprints moved to the server, as debit-credit", async () => {
+    const db = makeDb();
+    // Stored by the old upload page, which fingerprinted these headers in the browser.
+    await db.insert(columnMappings).values({
+      fileFingerprint: "yb0omd",
+      dateCol: "Fecha",
+      descriptionCol: "Concepto",
+      debitCol: "Cargo",
+      creditCol: "Abono"
+    });
+
+    expect(await getColumnMapping(db, ["Fecha", "Concepto", "Cargo", "Abono"])).toEqual({
+      kind: "debit-credit",
+      date: "Fecha",
+      description: "Concepto",
+      debit: "Cargo",
+      credit: "Abono"
+    });
   });
 });
 
@@ -60,7 +76,7 @@ describe("ingestUpload", () => {
   it("inserts new transactions under the account, in integer cents", async () => {
     const db = makeDb();
 
-    const result = await ingestUpload(db, { transactions: [tx1, tx2], mapping: aMapping, accountId });
+    const result = await ingestUpload(db, { transactions: [tx1, tx2], headers, mapping: aMapping, accountId });
 
     expect(result).toEqual({ inserted: 2, duplicates: 0 });
     const stored = await db.select().from(transactions).orderBy(transactions.date);
@@ -72,9 +88,9 @@ describe("ingestUpload", () => {
 
   it("skips transactions already stored", async () => {
     const db = makeDb();
-    await ingestUpload(db, { transactions: [tx1, tx2], mapping: aMapping, accountId });
+    await ingestUpload(db, { transactions: [tx1, tx2], headers, mapping: aMapping, accountId });
 
-    const result = await ingestUpload(db, { transactions: [tx1, tx2], mapping: aMapping, accountId });
+    const result = await ingestUpload(db, { transactions: [tx1, tx2], headers, mapping: aMapping, accountId });
 
     expect(result).toEqual({ inserted: 0, duplicates: 2 });
   });
@@ -83,38 +99,73 @@ describe("ingestUpload", () => {
     const db = makeDb();
     const many = Array.from({ length: 1200 }, (_, i) => ({ ...tx1, id: `bulk-${i}` }));
 
-    const result = await ingestUpload(db, { transactions: many, mapping: aMapping, accountId });
+    const result = await ingestUpload(db, { transactions: many, headers, mapping: aMapping, accountId });
 
     expect(result).toEqual({ inserted: 1200, duplicates: 0 });
-    expect(await ingestUpload(db, { transactions: many, mapping: aMapping, accountId })).toEqual({
+    expect(await ingestUpload(db, { transactions: many, headers, mapping: aMapping, accountId })).toEqual({
       inserted: 0,
       duplicates: 1200
     });
   });
 
-  it("saves the column mapping, replacing an earlier one with the same fingerprint", async () => {
+  it("saves a single-Amount mapping and finds it again by the same headers, in any order", async () => {
     const db = makeDb();
-    await ingestUpload(db, { transactions: [], mapping: aMapping, accountId });
-    expect(await getColumnMapping(db, "bank-fp")).toMatchObject({ dateCol: "Date", amountCol: "Amount" });
+    await ingestUpload(db, { transactions: [], headers, mapping: aMapping, accountId });
 
-    await ingestUpload(db, { transactions: [], mapping: { ...aMapping, amountCol: "Monto" }, accountId });
+    expect(await getColumnMapping(db, ["Amount", "Date", "Description"])).toEqual(aMapping);
+  });
 
-    expect((await getColumnMapping(db, "bank-fp"))?.amountCol).toBe("Monto");
+  it("saves a Debit/Credit mapping and loads it back as debit-credit", async () => {
+    const db = makeDb();
+    const dcHeaders = ["Fecha", "Concepto", "Cargo", "Abono"];
+    const dcMapping = {
+      kind: "debit-credit" as const,
+      date: "Fecha",
+      description: "Concepto",
+      debit: "Cargo",
+      credit: "Abono"
+    };
+
+    await ingestUpload(db, { transactions: [], headers: dcHeaders, mapping: dcMapping, accountId });
+
+    expect(await getColumnMapping(db, dcHeaders)).toEqual(dcMapping);
+  });
+
+  it("replaces an earlier mapping saved under the same headers, including its kind", async () => {
+    const db = makeDb();
+    await ingestUpload(db, { transactions: [], headers, mapping: aMapping, accountId });
+    const dcMapping = {
+      kind: "debit-credit" as const,
+      date: "Date",
+      description: "Description",
+      debit: "Amount",
+      credit: "Description"
+    };
+
+    await ingestUpload(db, { transactions: [], headers, mapping: dcMapping, accountId });
+
+    expect(await getColumnMapping(db, headers)).toEqual(dcMapping);
   });
 
   it("remembers the sign convention on an account that has none", async () => {
     const db = makeDb();
 
-    await ingestUpload(db, { transactions: [tx1], mapping: aMapping, accountId, positiveAmountType: "DEBIT" });
+    await ingestUpload(db, { transactions: [tx1], headers, mapping: aMapping, accountId, positiveAmountType: "DEBIT" });
 
     expect((await listAccounts(db))[0]!.positiveAmountType).toBe("DEBIT");
   });
 
   it("does not overwrite a sign convention the account already has", async () => {
     const db = makeDb();
-    await ingestUpload(db, { transactions: [], mapping: aMapping, accountId, positiveAmountType: "DEBIT" });
+    await ingestUpload(db, { transactions: [], headers, mapping: aMapping, accountId, positiveAmountType: "DEBIT" });
 
-    await ingestUpload(db, { transactions: [tx1], mapping: aMapping, accountId, positiveAmountType: "CREDIT" });
+    await ingestUpload(db, {
+      transactions: [tx1],
+      headers,
+      mapping: aMapping,
+      accountId,
+      positiveAmountType: "CREDIT"
+    });
 
     expect((await listAccounts(db))[0]!.positiveAmountType).toBe("DEBIT");
   });
@@ -124,7 +175,7 @@ describe("categorizeTransactions", () => {
   async function seed() {
     const db = makeDb();
     const [food] = await db.insert(categories).values({ name: "Food", groupType: "VARIABLE" }).returning();
-    await ingestUpload(db, { transactions: [tx1, tx2], mapping: aMapping, accountId });
+    await ingestUpload(db, { transactions: [tx1, tx2], headers, mapping: aMapping, accountId });
     return { db, foodId: food!.id };
   }
 

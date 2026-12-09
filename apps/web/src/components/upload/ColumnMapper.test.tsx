@@ -94,14 +94,7 @@ describe("ColumnMapper", () => {
 
     await user.click(confirmBtn);
     expect(onConfirm).toHaveBeenCalledWith(
-      {
-        dateCol: "Date",
-        descriptionCol: "Desc",
-        amountCol: "Amt",
-        debitCol: undefined,
-        creditCol: undefined,
-        useDebitCredit: false
-      },
+      { kind: "amount", date: "Date", description: "Desc", amount: "Amt" },
       "acc-1",
       "DEBIT"
     );
@@ -118,14 +111,7 @@ describe("ColumnMapper", () => {
         previewRows={PREVIEW_ROWS}
         accounts={ACCOUNTS_WITH_CONVENTION}
         initialAccountId="acc-1"
-        initialMapping={{
-          dateCol: "Date",
-          descriptionCol: "Desc",
-          amountCol: "Amt",
-          debitCol: undefined,
-          creditCol: undefined,
-          useDebitCredit: false
-        }}
+        initialMapping={{ kind: "amount", date: "Date", description: "Desc", amount: "Amt" }}
         onConfirm={onConfirm}
         onCancel={vi.fn()}
       />
@@ -167,14 +153,7 @@ describe("ColumnMapper", () => {
         previewRows={PREVIEW_ROWS}
         accounts={ACCOUNTS_WITH_CONVENTION}
         initialAccountId="acc-1"
-        initialMapping={{
-          dateCol: "Date",
-          descriptionCol: "Desc",
-          amountCol: "Amt",
-          debitCol: undefined,
-          creditCol: undefined,
-          useDebitCredit: false
-        }}
+        initialMapping={{ kind: "amount", date: "Date", description: "Desc", amount: "Amt" }}
         onConfirm={onConfirm}
         onCancel={vi.fn()}
       />
@@ -184,16 +163,65 @@ describe("ColumnMapper", () => {
 
     await user.click(screen.getByRole("button", { name: /confirm/i }));
     expect(onConfirm).toHaveBeenCalledWith(
-      {
-        dateCol: "Date",
-        descriptionCol: "Desc",
-        amountCol: "Amt",
-        debitCol: undefined,
-        creditCol: undefined,
-        useDebitCredit: false
-      },
+      { kind: "amount", date: "Date", description: "Desc", amount: "Amt" },
       "acc-1",
       "DEBIT"
+    );
+  });
+
+  it("opens a saved Debit / Credit mapping in Debit / Credit mode and confirms it unchanged", async () => {
+    const onConfirm = vi.fn();
+    const user = userEvent.setup();
+    const saved = { kind: "debit-credit" as const, date: "Date", description: "Desc", debit: "Out", credit: "In" };
+
+    render(
+      <ColumnMapper
+        fileName="bank.csv"
+        headers={["Date", "Desc", "Out", "In"]}
+        previewRows={[["2024-01-01", "Coffee", "4.50", ""]]}
+        accounts={ACCOUNTS}
+        initialAccountId="acc-1"
+        initialMapping={saved}
+        onConfirm={onConfirm}
+        onCancel={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole("combobox", { name: /^debit$/i })).toHaveValue("Out");
+    expect(screen.getByRole("combobox", { name: /^credit$/i })).toHaveValue("In");
+    expect(screen.queryByRole("combobox", { name: /positive amounts are/i })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /confirm/i }));
+    expect(onConfirm).toHaveBeenCalledWith(saved, "acc-1", undefined);
+  });
+
+  it("confirms a Debit / Credit mapping chosen by hand as debit-credit", async () => {
+    const onConfirm = vi.fn();
+    const user = userEvent.setup();
+
+    render(
+      <ColumnMapper
+        fileName="bank.csv"
+        headers={["Date", "Desc", "Out", "In"]}
+        previewRows={[["2024-01-01", "Coffee", "4.50", ""]]}
+        accounts={ACCOUNTS}
+        initialAccountId="acc-1"
+        onConfirm={onConfirm}
+        onCancel={vi.fn()}
+      />
+    );
+
+    await user.selectOptions(screen.getByRole("combobox", { name: /^date$/i }), "Date");
+    await user.selectOptions(screen.getByRole("combobox", { name: /^description$/i }), "Desc");
+    await user.click(screen.getByRole("button", { name: /use separate debit \/ credit columns/i }));
+    await user.selectOptions(screen.getByRole("combobox", { name: /^debit$/i }), "Out");
+    await user.selectOptions(screen.getByRole("combobox", { name: /^credit$/i }), "In");
+    await user.click(screen.getByRole("button", { name: /confirm/i }));
+
+    expect(onConfirm).toHaveBeenCalledWith(
+      { kind: "debit-credit", date: "Date", description: "Desc", debit: "Out", credit: "In" },
+      "acc-1",
+      undefined
     );
   });
 

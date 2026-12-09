@@ -45,10 +45,6 @@ function hashString(s: string): string {
   return Math.abs(h).toString(36);
 }
 
-export function generateFingerprint(headers: string[]): string {
-  return hashString([...headers].sort().join(","));
-}
-
 // `occurrence` is the 1-based position among rows of one file sharing the same
 // date, description and amount (e.g. two identical toll charges on one day).
 // The first occurrence hashes exactly as before so already-stored IDs stay valid.

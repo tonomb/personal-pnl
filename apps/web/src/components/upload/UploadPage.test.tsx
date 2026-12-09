@@ -149,6 +149,50 @@ describe("UploadPage", () => {
     expect(transactions[0].id).not.toBe(transactions[1].id);
   });
 
+  it("looks up a saved mapping by the file's headers and sends headers with the chosen mapping", async () => {
+    const user = userEvent.setup();
+    render(<UploadPage />);
+
+    await dropAndMap(user, makeCsvFile());
+    await user.click(await screen.findByRole("button", { name: /upload all/i }));
+
+    expect(mockGetMappingFetch).toHaveBeenCalledWith({ headers: ["Date", "Desc", "Amt"] }, expect.anything());
+    await waitFor(() => expect(mockMutateAsync).toHaveBeenCalled());
+    const input = mockMutateAsync.mock.calls[0]![0];
+    expect(input.headers).toEqual(["Date", "Desc", "Amt"]);
+    expect(input.mapping).toEqual({ kind: "amount", date: "Date", description: "Desc", amount: "Amt" });
+  });
+
+  it("reads a file with a saved Debit / Credit mapping through its Debit and Credit columns", async () => {
+    mockGetMappingFetch.mockResolvedValue({
+      kind: "debit-credit",
+      date: "Date",
+      description: "Desc",
+      debit: "Out",
+      credit: "In"
+    });
+    const user = userEvent.setup();
+    render(<UploadPage />);
+
+    const csv = "Date,Desc,Out,In\n2026-01-30,UBER EATS,350.72,\n2026-01-31,PAYROLL,,1000.00\n";
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await user.upload(input, [makeCsvFile("bbva.csv", csv)]);
+    await screen.findByRole("combobox", { name: /^debit$/i });
+    await user.click(screen.getByRole("combobox", { name: /account/i }));
+    await user.click(await screen.findByRole("option", { name: /checking/i }));
+    await user.click(screen.getByRole("button", { name: /confirm mapping/i }));
+    await user.click(await screen.findByRole("button", { name: /upload all/i }));
+
+    await waitFor(() => expect(mockMutateAsync).toHaveBeenCalled());
+    const sent = mockMutateAsync.mock.calls[0]![0];
+    expect(sent.mapping.kind).toBe("debit-credit");
+    expect(sent.positiveAmountType).toBeUndefined();
+    expect(sent.transactions.map((t: { type: string; amount: number }) => [t.type, t.amount])).toEqual([
+      ["DEBIT", 350.72],
+      ["CREDIT", 1000]
+    ]);
+  });
+
   it("types amounts by the sign convention answered for the account and sends it to be saved", async () => {
     const user = userEvent.setup();
     render(<UploadPage />);

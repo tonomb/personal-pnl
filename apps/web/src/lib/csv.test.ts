@@ -1,16 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { generateFingerprint, generateTransactionId, normalizeDate, parseAmount, parseDebitCredit } from "./csv";
-
-describe("generateFingerprint", () => {
-  it("is order-independent — same headers in different order produce the same fingerprint", () => {
-    expect(generateFingerprint(["B", "A", "C"])).toBe(generateFingerprint(["C", "A", "B"]));
-  });
-
-  it("produces different values for different header sets", () => {
-    expect(generateFingerprint(["Date", "Amount"])).not.toBe(generateFingerprint(["Date", "Description"]));
-  });
-});
+import { generateTransactionId, normalizeDate, parseAmount, parseDebitCredit } from "./csv";
 
 describe("generateTransactionId", () => {
   it("is deterministic — same inputs always produce the same ID", () => {

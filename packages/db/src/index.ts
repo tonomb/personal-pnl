@@ -40,7 +40,8 @@ export {
   updateCategory
 } from "./lib/categories";
 export { deleteFxRate, listFxRates, upsertFxRate } from "./lib/fx-rates";
-export { getColumnMapping, ingestUpload } from "./lib/ingest";
+export { getColumnMapping } from "./lib/column-mappings";
+export { ingestUpload } from "./lib/ingest";
 export type { IngestUploadInput, InsertTransactionsResult } from "./lib/ingest";
 export {
   addCardBenefit,

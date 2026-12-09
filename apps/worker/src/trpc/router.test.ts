@@ -63,8 +63,8 @@ beforeEach(async () => {
 });
 
 describe("transactions.getMapping", () => {
-  it("returns null for an unknown fingerprint", async () => {
-    expect(await makeCaller().transactions.getMapping({ fingerprint: "unknown" })).toBeNull();
+  it("returns null for headers never uploaded", async () => {
+    expect(await makeCaller().transactions.getMapping({ headers: ["Date", "Memo", "Value"] })).toBeNull();
   });
 });
 
@@ -80,15 +80,28 @@ describe("transactions.upload", () => {
   const upload = {
     transactions: [tx],
     sourceFile: "bank.csv",
-    mapping: { fileFingerprint: "bank-fp", dateCol: "Date", descriptionCol: "Description", amountCol: "Amount" },
+    headers: ["Date", "Description", "Amount"],
+    mapping: { kind: "amount" as const, date: "Date", description: "Description", amount: "Amount" },
     accountId: TEST_ACCOUNT_ID
   };
 
-  it("reports inserted, duplicate and total counts, and saves the mapping", async () => {
+  it("reports inserted, duplicate and total counts, and saves the mapping under the headers", async () => {
     const caller = makeCaller();
     expect(await caller.transactions.upload(upload)).toEqual({ inserted: 1, duplicates: 0, total: 1 });
     expect(await caller.transactions.upload(upload)).toEqual({ inserted: 0, duplicates: 1, total: 1 });
-    expect((await caller.transactions.getMapping({ fingerprint: "bank-fp" }))?.amountCol).toBe("Amount");
+    expect(await caller.transactions.getMapping({ headers: ["Description", "Amount", "Date"] })).toEqual(
+      upload.mapping
+    );
+  });
+
+  it("rejects a mapping without a kind", async () => {
+    await expect(
+      makeCaller().transactions.upload({
+        ...upload,
+        // @ts-expect-error -- the pre-LAG-136 storage shape is no longer accepted
+        mapping: { dateCol: "Date", descriptionCol: "Description", amountCol: "Amount" }
+      })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 });
 
@@ -1901,7 +1914,8 @@ describe("multi-currency P&L conversion", () => {
         }
       ],
       sourceFile: "bank.csv",
-      mapping: { fileFingerprint: "fp-cents", dateCol: "D", descriptionCol: "De", amountCol: "A" },
+      headers: ["D", "De", "A"],
+      mapping: { kind: "amount", date: "D", description: "De", amount: "A" },
       accountId: TEST_ACCOUNT_ID
     });
 

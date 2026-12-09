@@ -4,7 +4,8 @@ import { centsToAmount } from "@pnl/money";
 import { summarizeTagRows } from "@pnl/engine";
 import { accounts, categories, tags, transactionTags, transactions } from "@pnl/types";
 
-import { batchChunked } from "./batch";
+import { batchChunked, insertParamsPerRow } from "./batch";
+import { monthOf } from "./dialect";
 import { ConflictError, isUniqueViolation, NotFoundError } from "./errors";
 import { loadFxContext } from "./fx";
 
@@ -21,15 +22,14 @@ import type {
 import type { PnlDb } from "./client";
 
 /**
- * All tags for the given transactions, keyed by transaction id. Batched at 90
- * ids per statement to stay under D1's 100-bound-param limit.
+ * All tags for the given transactions, keyed by transaction id.
  */
 export async function tagsByTransactionId(db: PnlDb, txIds: string[]): Promise<Map<string, Tag[]>> {
   const tagsByTx = new Map<string, Tag[]>();
   if (txIds.length === 0) return tagsByTx;
 
   type TagJoinRow = { transactionId: string; id: string; name: string; color: string; createdAt: string };
-  const tagRowsBatched = (await batchChunked(db, txIds, 90, (chunk) =>
+  const tagRowsBatched = (await batchChunked(db, txIds, { paramsPerRow: 1 }, (chunk) =>
     db
       .select({
         transactionId: transactionTags.transactionId,
@@ -62,7 +62,7 @@ export async function buildTagReport(db: PnlDb, tag: Tag): Promise<TagReport> {
     .select({
       id: transactions.id,
       date: transactions.date,
-      month: sql<string>`strftime('%Y-%m', ${transactions.date})`,
+      month: monthOf(transactions.date),
       description: transactions.description,
       amountCents: transactions.amountCents,
       currency: accounts.currency,
@@ -188,8 +188,7 @@ export async function deleteTag(db: PnlDb, id: string): Promise<{ deletedId: str
 export async function assignTag(db: PnlDb, input: TagLinkInput): Promise<{ assigned: number }> {
   await getTag(db, input.tagId);
   const rows = input.transactionIds.map((transactionId) => ({ transactionId, tagId: input.tagId }));
-  // 2 bound params per row.
-  await batchChunked(db, rows, 45, (chunk) =>
+  await batchChunked(db, rows, { paramsPerRow: insertParamsPerRow(transactionTags) }, (chunk) =>
     db
       .insert(transactionTags)
       .values(chunk)
@@ -200,8 +199,7 @@ export async function assignTag(db: PnlDb, input: TagLinkInput): Promise<{ assig
 
 /** Unlink a Tag from Transactions. Pairs that were not linked are ignored. */
 export async function removeTag(db: PnlDb, input: TagLinkInput): Promise<{ removed: number }> {
-  // 1 (tagId) + N (transactionIds) params per statement.
-  await batchChunked(db, input.transactionIds, 90, (chunk) =>
+  await batchChunked(db, input.transactionIds, { paramsPerRow: 1, fixedParams: 1 }, (chunk) =>
     db
       .delete(transactionTags)
       .where(and(eq(transactionTags.tagId, input.tagId), inArray(transactionTags.transactionId, chunk)))

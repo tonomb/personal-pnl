@@ -4,7 +4,7 @@ import { toCents } from "@pnl/money";
 import { columnMappings, transactions } from "@pnl/types";
 
 import { rememberSignConvention } from "./accounts";
-import { batchChunked } from "./batch";
+import { batchChunked, insertParamsPerRow } from "./batch";
 
 import type { ColumnMapping, ColumnMappingInput, TransactionType, TransactionUpload } from "@pnl/types";
 import type { PnlDb } from "./client";
@@ -27,7 +27,7 @@ export async function insertTransactions(
   if (txs.length === 0) return { inserted: 0, duplicates: 0 };
 
   const submittedIds = txs.map((tx) => tx.id);
-  const dedupeResults = (await batchChunked(db, submittedIds, 90, (chunk) =>
+  const dedupeResults = (await batchChunked(db, submittedIds, { paramsPerRow: 1 }, (chunk) =>
     db.select({ id: transactions.id }).from(transactions).where(inArray(transactions.id, chunk))
   )) as Array<Array<{ id: string }>>;
   const existingIds = new Set<string>();
@@ -39,8 +39,9 @@ export async function insertTransactions(
     .filter((tx) => !existingIds.has(tx.id))
     .map(({ amount, ...tx }) => ({ ...tx, amountCents: toCents(amount), accountId }));
 
-  // 10 columns per row → 9 rows/statement keeps headroom under 100 params.
-  await batchChunked(db, newRows, 9, (rows) => db.insert(transactions).values(rows));
+  await batchChunked(db, newRows, { paramsPerRow: insertParamsPerRow(transactions) }, (rows) =>
+    db.insert(transactions).values(rows)
+  );
 
   return { inserted: newRows.length, duplicates: existingIds.size };
 }

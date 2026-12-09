@@ -269,7 +269,7 @@ export async function getTopMerchants(db: PnlDb, input: TopMerchantsInput): Prom
 
 /** File Transactions under a Category, or uncategorize them with `categoryId: null`. */
 export async function categorizeTransactions(db: PnlDb, input: CategorizeInput): Promise<{ updated: number }> {
-  await batchChunked(db, input.ids, 90, (chunk) =>
+  await batchChunked(db, input.ids, { paramsPerRow: 1, fixedParams: 1 }, (chunk) =>
     db.update(transactions).set({ categoryId: input.categoryId }).where(inArray(transactions.id, chunk))
   );
   return { updated: input.ids.length };

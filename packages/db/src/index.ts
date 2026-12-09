@@ -1,4 +1,3 @@
-export { batchChunked, chunks } from "./batch";
 export { openPnlDb } from "./client";
 export type { PnlDb } from "./client";
 export { ConflictError, NotFoundError } from "./errors";

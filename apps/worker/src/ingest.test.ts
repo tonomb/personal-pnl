@@ -79,6 +79,19 @@ describe("ingestUpload", () => {
     expect(result).toEqual({ inserted: 0, duplicates: 2 });
   });
 
+  it("ingests more rows than fit in one statement or one batch", async () => {
+    const db = makeDb();
+    const many = Array.from({ length: 1200 }, (_, i) => ({ ...tx1, id: `bulk-${i}` }));
+
+    const result = await ingestUpload(db, { transactions: many, mapping: aMapping, accountId });
+
+    expect(result).toEqual({ inserted: 1200, duplicates: 0 });
+    expect(await ingestUpload(db, { transactions: many, mapping: aMapping, accountId })).toEqual({
+      inserted: 0,
+      duplicates: 1200
+    });
+  });
+
   it("saves the column mapping, replacing an earlier one with the same fingerprint", async () => {
     const db = makeDb();
     await ingestUpload(db, { transactions: [], mapping: aMapping, accountId });

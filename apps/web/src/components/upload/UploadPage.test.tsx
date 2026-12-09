@@ -193,6 +193,37 @@ describe("UploadPage", () => {
     ]);
   });
 
+  it("shows each file's rejected rows with reason and row number, and uploads only the readable rows", async () => {
+    const user = userEvent.setup();
+    render(<UploadPage />);
+
+    const csv = [
+      "Date,Desc,Amt",
+      "2026-01-30,UBER EATS,350.72",
+      "Saldo inicial,,5000.00",
+      "2026-01-31,,12.00",
+      "2026-01-31,OXXO,",
+      "2026-01-31,OXXO,0.00"
+    ].join("\n");
+    await dropAndMap(user, makeCsvFile("bank.csv", csv));
+
+    const rejected = await screen.findByRole("list", { name: /rejected rows in bank\.csv/i });
+    expect(Array.from(rejected.querySelectorAll("li"), (li) => li.textContent)).toEqual([
+      "Row 2: invalid date",
+      "Row 3: missing description",
+      "Row 4: invalid amount",
+      "Row 5: invalid amount"
+    ]);
+
+    await user.click(screen.getByRole("button", { name: /upload all/i }));
+    await waitFor(() => expect(mockMutateAsync).toHaveBeenCalled());
+    const { transactions } = mockMutateAsync.mock.calls[0]![0];
+    expect(transactions.map((t: { description: string; amount: number }) => [t.description, t.amount])).toEqual([
+      ["UBER EATS", 350.72]
+    ]);
+    expect(await screen.findByRole("list", { name: /rejected rows in bank\.csv/i })).toBeInTheDocument();
+  });
+
   it("types amounts by the sign convention answered for the account and sends it to be saved", async () => {
     const user = userEvent.setup();
     render(<UploadPage />);

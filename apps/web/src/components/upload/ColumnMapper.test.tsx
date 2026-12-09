@@ -306,4 +306,24 @@ describe("ColumnMapper", () => {
     expect(screen.getByRole("columnheader", { name: /description/i })).toBeInTheDocument();
     expect(screen.getByText("Salary")).toBeInTheDocument();
   });
+
+  it("previews dates with the Statement date rule and flags the ones it can't read", () => {
+    render(
+      <ColumnMapper
+        fileName="bank.csv"
+        headers={HEADERS}
+        previewRows={[
+          ["31/01/2026", "Coffee", "-4.50"],
+          ["Saldo inicial", "", "5000.00"]
+        ]}
+        accounts={ACCOUNTS}
+        initialMapping={{ kind: "amount", date: "Date", description: "Desc", amount: "Amt" }}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("2026-01-31")).toBeInTheDocument();
+    expect(screen.getByText("Saldo inicial")).toHaveAttribute("title", 'Cannot parse: "Saldo inicial"');
+  });
 });

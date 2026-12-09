@@ -9,10 +9,12 @@ import { ColumnMapper } from "@/components/upload/ColumnMapper";
 import { DropZone } from "@/components/upload/DropZone";
 import { RawPreviewPanel } from "@/components/upload/RawPreviewPanel";
 import { SheetSelector } from "@/components/upload/SheetSelector";
-import { generateTransactionId, normalizeDate, parseAmount, parseDebitCredit } from "@/lib/csv";
 import { getSheetNames, getSheetPreviewRows, xlsxToCsvString } from "@/lib/xlsx";
 import { trpc } from "@/lib/trpc";
+import { centsToAmount } from "@pnl/money";
+import { readStatement } from "@pnl/statement";
 
+import type { RejectedRow, RejectionReason } from "@pnl/statement";
 import type { ColumnMapping, TransactionType, TransactionUpload } from "@pnl/types";
 
 // ---------------------------------------------------------------------------
@@ -30,13 +32,14 @@ type FileStatus =
   | {
       phase: "ready";
       transactions: TransactionUpload[];
+      rejected: RejectedRow[];
       headers: string[];
       mapping: ColumnMapping;
       accountId: string;
       positiveAmountType?: TransactionType;
     }
-  | { phase: "uploading" }
-  | { phase: "done"; inserted: number; duplicates: number }
+  | { phase: "uploading"; rejected: RejectedRow[] }
+  | { phase: "done"; inserted: number; duplicates: number; rejected: RejectedRow[] }
   | { phase: "error"; message: string };
 
 const BADGE_LABELS: Record<FileStatus["phase"], string> = {
@@ -67,57 +70,71 @@ function buildTransactions(
   sourceFile: string,
   accountId: string,
   positiveAmountType?: TransactionType
-): { transactions: TransactionUpload[]; badDateRows: string[] } {
-  const occurrences = new Map<string, number>();
-  const result: TransactionUpload[] = [];
-  const badDateRows: string[] = [];
+): { transactions: TransactionUpload[]; rejected: RejectedRow[] } {
+  const { transactions, rejected } = readStatement({
+    rows: rawRows,
+    mapping,
+    signConvention: positiveAmountType,
+    account: { id: accountId }
+  });
+  const createdAt = new Date().toISOString();
 
-  for (const row of rawRows) {
-    const rawDate = (row[mapping.date] ?? "").trim();
-    const description = (row[mapping.description] ?? "").trim();
-    if (!rawDate || !description) continue;
+  return {
+    transactions: transactions.map((t) => {
+      const amount = centsToAmount(t.amountCents);
+      return {
+        id: transactionId(t.date, t.description, amount, t.occurrence),
+        date: t.date,
+        description: t.description,
+        amount,
+        type: t.type,
+        accountId,
+        sourceFile,
+        rawRow: JSON.stringify(t.rawRow),
+        createdAt
+      };
+    }),
+    rejected
+  };
+}
 
-    const date = normalizeDate(rawDate);
-    if (!date) {
-      badDateRows.push(rawDate);
-      continue;
-    }
-
-    let amount: number;
-    let type: "DEBIT" | "CREDIT";
-
-    if (mapping.kind === "debit-credit") {
-      const parsed = parseDebitCredit(row[mapping.debit] ?? "", row[mapping.credit] ?? "");
-      if (!parsed) continue;
-      amount = parsed.amount;
-      type = parsed.type;
-    } else {
-      const parsed = parseAmount(row[mapping.amount] ?? "0", positiveAmountType);
-      amount = parsed.amount;
-      type = parsed.type;
-    }
-
-    // Identical rows within one file are separate transactions, not duplicates —
-    // number them so each gets its own ID instead of being dropped.
-    const baseId = generateTransactionId(date, description, amount);
-    const occurrence = (occurrences.get(baseId) ?? 0) + 1;
-    occurrences.set(baseId, occurrence);
-    const id = generateTransactionId(date, description, amount, occurrence);
-
-    result.push({
-      id,
-      date,
-      description,
-      amount,
-      type,
-      accountId,
-      sourceFile,
-      rawRow: JSON.stringify(row),
-      createdAt: new Date().toISOString()
-    });
+// Today's Transaction id: a hash of date, description, amount and occurrence.
+// LAG-138 replaces it with a natural key enforced by the database (ADR-0005);
+// until then it must hash exactly as before, so already-stored ids stay valid.
+function transactionId(date: string, description: string, amount: number, occurrence: number): string {
+  const key = `${date}|${description}|${amount}`;
+  const s = occurrence > 1 ? `${key}|${occurrence}` : key;
+  let h = 0;
+  for (let i = 0; i < s.length; i++) {
+    h = (Math.imul(31, h) + s.charCodeAt(i)) | 0;
   }
+  return Math.abs(h).toString(36);
+}
 
-  return { transactions: result, badDateRows };
+const REJECTION_LABELS: Record<RejectionReason, string> = {
+  "invalid-date": "invalid date",
+  "missing-description": "missing description",
+  "invalid-amount": "invalid amount",
+  "ambiguous-amount": "both Debit and Credit filled"
+};
+
+function RejectedRows({ fileName, rejected }: { fileName: string; rejected: RejectedRow[] }) {
+  if (rejected.length === 0) return null;
+  return (
+    <div className="space-y-1 text-xs">
+      <p className="text-destructive">
+        {rejected.length} {rejected.length === 1 ? "row" : "rows"} not imported (row 1 is the first row under the
+        header):
+      </p>
+      <ul aria-label={`Rejected rows in ${fileName}`} className="text-muted-foreground list-inside list-disc">
+        {rejected.map(({ row, reason }) => (
+          <li key={row}>
+            Row {row}: {REJECTION_LABELS[reason]}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -267,7 +284,7 @@ export function UploadPage() {
     const status = fileMap.get(fileName);
     if (status?.phase !== "mapping") return;
 
-    const { transactions: txs, badDateRows } = buildTransactions(
+    const { transactions: txs, rejected } = buildTransactions(
       status.rawRows,
       mapping,
       fileName,
@@ -277,6 +294,7 @@ export function UploadPage() {
     updateFile(fileName, {
       phase: "ready",
       transactions: txs,
+      rejected,
       headers: status.headers,
       mapping,
       accountId,
@@ -286,11 +304,6 @@ export function UploadPage() {
       setPendingSignConventions((prev) => new Map(prev).set(accountId, positiveAmountType));
     }
     setLastUsedAccountId(accountId);
-    if (badDateRows.length > 0) {
-      toast.warning(
-        `${badDateRows.length} row(s) skipped — unrecognized date format: ${badDateRows.slice(0, 3).join(", ")}${badDateRows.length > 3 ? "…" : ""}`
-      );
-    }
   }
 
   async function handleUploadAll() {
@@ -299,7 +312,7 @@ export function UploadPage() {
 
     for (const [fileName, status] of fileMap.entries()) {
       if (status.phase !== "ready") continue;
-      updateFile(fileName, { phase: "uploading" });
+      updateFile(fileName, { phase: "uploading", rejected: status.rejected });
       try {
         const result = await uploadMutation.mutateAsync({
           transactions: status.transactions,
@@ -312,7 +325,8 @@ export function UploadPage() {
         updateFile(fileName, {
           phase: "done",
           inserted: result.inserted,
-          duplicates: result.duplicates
+          duplicates: result.duplicates,
+          rejected: status.rejected
         });
         uploaded++;
         toast(`"${fileName}": inserted ${result.inserted}, skipped ${result.duplicates} duplicates`);
@@ -383,6 +397,10 @@ export function UploadPage() {
                 )}
                 {status.phase === "error" && <span className="text-destructive text-xs">{status.message}</span>}
               </div>
+
+              {(status.phase === "ready" || status.phase === "uploading" || status.phase === "done") && (
+                <RejectedRows fileName={name} rejected={status.rejected} />
+              )}
 
               {status.phase === "mapping" && (
                 <>

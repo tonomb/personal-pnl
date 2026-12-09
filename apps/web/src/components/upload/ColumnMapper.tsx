@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AccountSelector } from "@/components/accounts/AccountSelector";
-import { normalizeDate } from "@/lib/csv";
+import { normalizeDate } from "@pnl/statement";
 
 import type { AccountWithBenefits, ColumnMapping, TransactionType } from "@pnl/types";
 

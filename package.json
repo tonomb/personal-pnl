@@ -20,7 +20,8 @@
     "db:push:local": "pnpm -F @pnl/types db:push:local",
     "db:push:remote": "pnpm -F @pnl/types db:push:remote",
     "db:seed": "pnpm -F @pnl/types db:seed",
-    "db:seed:local": "pnpm -F @pnl/types db:seed:local"
+    "db:seed:local": "pnpm -F @pnl/types db:seed:local",
+    "check:boundaries": "depcruise packages apps"
   },
   "devDependencies": {
     "@babel/plugin-transform-explicit-resource-management": "7.28.0",
@@ -31,6 +32,7 @@
     "@repo/typescript-config": "workspace:*",
     "@repo/workspace-dependencies": "workspace:*",
     "@turbo/gen": "2.5.8",
+    "dependency-cruiser": "18.9.1",
     "lefthook": "2.1.6",
     "oxfmt": "0.46.0",
     "oxlint": "1.61.0",

@@ -1,4 +1,4 @@
-import { defineConfig, getConfig } from "@repo/eslint-config";
+import { appDbBoundaryConfig, defineConfig, getConfig } from "@repo/eslint-config";
 
 import type { Config } from "@repo/eslint-config";
 
@@ -6,6 +6,7 @@ const config = getConfig(import.meta.url);
 
 export default defineConfig([
   config,
+  appDbBoundaryConfig,
   {
     files: ["**/*.{ts,tsx}"],
     rules: {

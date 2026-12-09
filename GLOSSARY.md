@@ -7,7 +7,7 @@ A personal finance tool that applies company-style P&L analysis to an individual
 ### Transactions
 
 **Transaction**:
-A single bank-statement line: date, description, magnitude, bank-reported Type, and the Account it belongs to.
+A single bank-statement line: date, description, magnitude, bank-reported Type, and the Account it belongs to. Two Transactions are the same when Account, date, description, AmountCents and occurrence (its position among identical rows of one Statement) all match (ADR-0005); the `id` carries no meaning.
 
 **Amount**:
 A money value in major units (pesos/dollars), at most 2 decimal places. This is the only representation the API and UI ever see.
@@ -19,6 +19,10 @@ The stored representation of an Amount: a positive integer number of cents. Stor
 **Type (DEBIT / CREDIT)**:
 The direction _as reported by the bank statement_. Provenance metadata only — statement formats disagree (credit-card charges often import as CREDIT), so Type is never used to decide which side of the P&L money lands on.
 _Avoid_: using Type for Direction, "sign"
+
+**Statement**:
+One uploaded bank file for one Account, read as rows under a column mapping. Reading a Statement turns its rows into Transactions plus rejected rows (each with a reason); the `@pnl/statement` package owns that reading, including Transaction identity.
+_Avoid_: "CSV" (Statements may be XLSX), "upload" for the file itself
 
 **Sign Convention**:
 What a positive number means in an account's single-Amount-column statements — the Type it gets (negatives get the opposite). Stored on the Account, unset until the first such upload asks; statements with separate Debit / Credit columns never need it.

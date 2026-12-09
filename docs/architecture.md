@@ -82,11 +82,23 @@ configuration caching)
 overhead for a solo
 project.
 
-**CSV Parsing** Papa Parse Handles encoding, Server-side parsing
-(client-side) delimiters, quoted (unnecessary
-fields. Keeps Worker complexity)
-lean --- no multipart
-complexity.
+**CSV Parsing** Papa Parse File reading stays Reading the whole
+(client-side) in the browser: file on the server
+file reading; encoding, delimiters (multipart
+`@pnl/statement` and quoted fields uploads, more
+(server-side) become headers and Worker work)
+Statement rows sent as JSON;
+reading no multipart. Statement
+Statement reading reading in the
+(rows → Transactions: browser (rules
+dates, amounts, Sign drift between
+Convention, rejected clients, untrusted
+rows, occurrence) input)
+happens on the
+server in the pure
+`@pnl/statement`
+package, called by
+`@pnl/db` on ingest.
 
 **Deployment** CF Pages (web) + Proven architecture. Vercel + separate
 CF Workers (API) Each piece does one API (two platforms

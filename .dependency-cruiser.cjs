@@ -87,7 +87,8 @@ module.exports = {
       to: { circular: true }
     },
 
-    // --- Layering (ADR-0004: money, types ← engine, statement ← db ← apps) --
+    // --- Layering (ADR-0004: money, types ← engine ← db ← apps; statement sits
+    // beside engine, below db, under the same rules: see packages/README.md) --
     // Each rule also matches the bare specifier: pnpm only links declared
     // dependencies, so an undeclared `@pnl/db` import stays unresolved and is
     // caught by name instead of by path.

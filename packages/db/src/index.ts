@@ -1,13 +1,13 @@
-export { openPnlDb } from "./client";
-export type { PnlDb } from "./client";
-export { ConflictError, InvalidInputError, NotFoundError } from "./errors";
-export { FxRateMissingError, loadFxContext } from "./fx";
-export type { FxContext } from "./fx";
-export { fetchMerchantCells, fetchRollup } from "./rollup";
-export type { MerchantRollup, Rollup, RollupFilter } from "./rollup";
-export { computeKpiSummary, computeMonthlyPnl, computePnlReport } from "./pnl";
-export { getBudgetVariance, getCashflowTrend, getCategoryList, getFinancialHealthSnapshot } from "./advisor-tools";
-export { analyzeCardOptimization } from "./card-optimization";
+export { openPnlDb } from "./lib/client";
+export type { PnlDb } from "./lib/client";
+export { ConflictError, InvalidInputError, NotFoundError } from "./lib/errors";
+export { FxRateMissingError, loadFxContext } from "./lib/fx";
+export type { FxContext } from "./lib/fx";
+export { fetchMerchantCells, fetchRollup } from "./lib/rollup";
+export type { MerchantRollup, Rollup, RollupFilter } from "./lib/rollup";
+export { computeKpiSummary, computeMonthlyPnl, computePnlReport } from "./lib/pnl";
+export { getBudgetVariance, getCashflowTrend, getCategoryList, getFinancialHealthSnapshot } from "./lib/advisor-tools";
+export { analyzeCardOptimization } from "./lib/card-optimization";
 export {
   categorizeTransactions,
   getSpendingByCategory,
@@ -16,8 +16,8 @@ export {
   listTransactions,
   listTransactionsWithTags,
   searchTransactions
-} from "./transactions";
-export type { TransactionListQuery } from "./transactions";
+} from "./lib/transactions";
+export type { TransactionListQuery } from "./lib/transactions";
 export {
   assignTag,
   createTag,
@@ -28,8 +28,8 @@ export {
   listTagNames,
   listTags,
   removeTag
-} from "./tags";
-export { getSettings, updateSettings } from "./settings";
+} from "./lib/tags";
+export { getSettings, updateSettings } from "./lib/settings";
 export {
   CategoryNameTakenError,
   CategoryNotFoundError,
@@ -38,10 +38,10 @@ export {
   deleteCategory,
   listCategories,
   updateCategory
-} from "./categories";
-export { deleteFxRate, listFxRates, upsertFxRate } from "./fx-rates";
-export { getColumnMapping, ingestUpload } from "./ingest";
-export type { IngestUploadInput, InsertTransactionsResult } from "./ingest";
+} from "./lib/categories";
+export { deleteFxRate, listFxRates, upsertFxRate } from "./lib/fx-rates";
+export { getColumnMapping, ingestUpload } from "./lib/ingest";
+export type { IngestUploadInput, InsertTransactionsResult } from "./lib/ingest";
 export {
   addCardBenefit,
   createAccount,
@@ -52,4 +52,4 @@ export {
   updateAccount,
   updateCardBenefit,
   upsertCardBenefit
-} from "./accounts";
+} from "./lib/accounts";

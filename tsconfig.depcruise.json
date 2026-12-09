@@ -1,0 +1,14 @@
+{
+  // Module resolution for dependency-cruiser only (.dependency-cruiser.cjs).
+  // It accepts a single tsconfig, so app-local aliases are mapped here.
+  // `@/*` is apps/web's alias; the `no-cross-app-imports` rule fails loudly
+  // if another app starts using `@/` and gets resolved into apps/web.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@/*": ["./apps/web/src/*"],
+      "@pnl/types": ["./packages/types/src"],
+      "@pnl/types/*": ["./packages/types/src/*"]
+    }
+  }
+}

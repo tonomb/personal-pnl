@@ -29,6 +29,8 @@ Cloudflare Workers monorepo using **pnpm workspaces** + **Turborepo** + **Hono**
   - `@repo/workspace-dependencies` — Pinned dependency versions via syncpack
 - `turbo/` — `turbo gen` templates (`fetch-worker`, `fetch-worker-vite`)
 
+Packages are deep modules. Read [packages/README.md](./packages/README.md) before adding or importing one. `pnpm check:boundaries` enforces it.
+
 
 **Always use the shadcn CLI to add new components:**
 

@@ -1,67 +1,118 @@
-import { inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
-import { toCents } from "@pnl/money";
-import { transactions } from "@pnl/types";
+import { readStatement } from "@pnl/statement";
+import { accounts, transactions } from "@pnl/types";
 
 import { rememberSignConvention } from "./accounts";
 import { batchChunked, insertParamsPerRow } from "./batch";
 import { saveColumnMapping } from "./column-mappings";
+import { InvalidInputError, NotFoundError } from "./errors";
 
-import type { ColumnMapping, TransactionType, TransactionUpload } from "@pnl/types";
+import type { RejectedRow, StatementRow, StatementTransaction } from "@pnl/statement";
+import type { Account, ColumnMapping, TransactionType } from "@pnl/types";
 import type { PnlDb } from "./client";
 
-export type InsertTransactionsResult = {
+export type IngestUploadInput = {
+  accountId: string;
+  /** Kept on each Transaction as provenance. */
+  fileName: string;
+  /** The Statement's header row; its mapping is saved under these headers for the next upload of the same layout. */
+  headers: string[];
+  /** The Statement's data rows (header → cell text), in file order. */
+  rows: StatementRow[];
+  mapping: ColumnMapping;
+  /**
+   * What a positive amount means, as answered on the upload page. Used only for
+   * a single-Amount Statement on an Account that has no Sign Convention yet.
+   */
+  signConvention?: TransactionType;
+};
+
+export type IngestUploadResult = {
   inserted: number;
+  /** Rows read from the Statement whose natural key was already stored (ADR-0005). */
   duplicates: number;
+  /** Rows that could not become a Transaction, with the reason. */
+  rejected: RejectedRow[];
 };
 
 /**
- * Ingestion: dedupe by id, convert major-unit amounts to integer cents
- * (ADR-0001 — the only place upload precision is decided), and insert within
- * D1's bound-parameter limits.
+ * One Statement upload: read its rows into Transactions on the server, insert
+ * the ones whose natural key is new (ADR-0005), save the column mapping under
+ * the headers, and remember the Account's Sign Convention if it had none.
+ *
+ * Throws NotFoundError for an unknown Account, and InvalidInputError for a
+ * single-Amount Statement when neither the Account nor the upload has a Sign
+ * Convention (Types are never invented).
  */
-export async function insertTransactions(
-  db: PnlDb,
-  txs: TransactionUpload[],
-  accountId: string
-): Promise<InsertTransactionsResult> {
-  if (txs.length === 0) return { inserted: 0, duplicates: 0 };
+export async function ingestUpload(db: PnlDb, input: IngestUploadInput): Promise<IngestUploadResult> {
+  const account = await loadAccount(db, input.accountId);
+  const signConvention = resolveSignConvention(account, input);
 
-  const submittedIds = txs.map((tx) => tx.id);
-  const dedupeResults = (await batchChunked(db, submittedIds, { paramsPerRow: 1 }, (chunk) =>
-    db.select({ id: transactions.id }).from(transactions).where(inArray(transactions.id, chunk))
-  )) as Array<Array<{ id: string }>>;
-  const existingIds = new Set<string>();
-  for (const rows of dedupeResults) {
-    for (const row of rows) existingIds.add(row.id);
+  const { transactions: read, rejected } = readStatement({
+    rows: input.rows,
+    mapping: input.mapping,
+    signConvention,
+    account
+  });
+  const inserted = await insertNew(db, read, input.fileName);
+
+  await saveColumnMapping(db, input.headers, input.mapping);
+  if (signConvention && !account.positiveAmountType) {
+    await rememberSignConvention(db, account.id, signConvention);
   }
 
-  const newRows = txs
-    .filter((tx) => !existingIds.has(tx.id))
-    .map(({ amount, ...tx }) => ({ ...tx, amountCents: toCents(amount), accountId }));
-
-  await batchChunked(db, newRows, { paramsPerRow: insertParamsPerRow(transactions) }, (rows) =>
-    db.insert(transactions).values(rows)
-  );
-
-  return { inserted: newRows.length, duplicates: existingIds.size };
+  return { inserted, duplicates: read.length - inserted, rejected };
 }
 
-export type IngestUploadInput = {
-  transactions: TransactionUpload[];
-  accountId: string;
-  /** The Statement's header row; its mapping is saved under these headers for the next upload of the same layout. */
-  headers: string[];
-  mapping: ColumnMapping;
-  /** How this bank signs single-Amount-column rows; remembered on the Account only if it has none yet. */
-  positiveAmountType?: TransactionType;
-};
+async function loadAccount(db: PnlDb, accountId: string): Promise<Account> {
+  const [account] = await db.select().from(accounts).where(eq(accounts.id, accountId)).limit(1);
+  if (!account) throw new NotFoundError(`Account ${accountId} not found`);
+  return account;
+}
 
-/** One Statement upload: save its column mapping, learn the Account's sign convention, insert new Transactions. */
-export async function ingestUpload(db: PnlDb, input: IngestUploadInput): Promise<InsertTransactionsResult> {
-  await saveColumnMapping(db, input.headers, input.mapping);
-  if (input.positiveAmountType) {
-    await rememberSignConvention(db, input.accountId, input.positiveAmountType);
+/**
+ * The Account's stored Sign Convention always wins; a different one sent is
+ * ignored. Debit/Credit Statements never need one.
+ */
+function resolveSignConvention(account: Account, input: IngestUploadInput): TransactionType | undefined {
+  if (input.mapping.kind === "debit-credit") return undefined;
+  const resolved = account.positiveAmountType ?? input.signConvention;
+  if (!resolved) {
+    throw new InvalidInputError(
+      `Account ${account.id} has no Sign Convention: say what a positive amount means to read a single-Amount Statement`
+    );
   }
-  return insertTransactions(db, input.transactions, input.accountId);
+  return resolved;
+}
+
+/**
+ * Insert with ON CONFLICT DO NOTHING on the natural key, within D1's
+ * bound-parameter limits. Returns how many rows were actually inserted.
+ */
+async function insertNew(db: PnlDb, read: StatementTransaction[], fileName: string): Promise<number> {
+  if (read.length === 0) return 0;
+  const rows = read.map(({ rawRow, ...tx }) => ({
+    ...tx,
+    id: crypto.randomUUID(),
+    sourceFile: fileName,
+    rawRow: JSON.stringify(rawRow)
+  }));
+
+  const results = (await batchChunked(db, rows, { paramsPerRow: insertParamsPerRow(transactions) }, (chunk) =>
+    db
+      .insert(transactions)
+      .values(chunk)
+      .onConflictDoNothing({
+        target: [
+          transactions.accountId,
+          transactions.date,
+          transactions.description,
+          transactions.amountCents,
+          transactions.occurrence
+        ]
+      })
+      .returning({ id: transactions.id })
+  )) as Array<Array<{ id: string }>>;
+  return results.reduce((sum, insertedRows) => sum + insertedRows.length, 0);
 }

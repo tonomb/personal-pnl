@@ -11,11 +11,9 @@ import { RawPreviewPanel } from "@/components/upload/RawPreviewPanel";
 import { SheetSelector } from "@/components/upload/SheetSelector";
 import { getSheetNames, getSheetPreviewRows, xlsxToCsvString } from "@/lib/xlsx";
 import { trpc } from "@/lib/trpc";
-import { centsToAmount } from "@pnl/money";
-import { readStatement } from "@pnl/statement";
 
-import type { RejectedRow, RejectionReason } from "@pnl/statement";
-import type { ColumnMapping, TransactionType, TransactionUpload } from "@pnl/types";
+import type { RejectedRow, RejectionReason, StatementRow } from "@pnl/statement";
+import type { ColumnMapping, TransactionType } from "@pnl/types";
 
 // ---------------------------------------------------------------------------
 // File status discriminated union
@@ -26,19 +24,18 @@ type FileStatus =
   | {
       phase: "mapping";
       headers: string[];
-      rawRows: Array<Record<string, string>>;
+      rawRows: StatementRow[];
       suggestedMapping?: ColumnMapping;
     }
   | {
       phase: "ready";
-      transactions: TransactionUpload[];
-      rejected: RejectedRow[];
       headers: string[];
+      rows: StatementRow[];
       mapping: ColumnMapping;
       accountId: string;
-      positiveAmountType?: TransactionType;
+      signConvention?: TransactionType;
     }
-  | { phase: "uploading"; rejected: RejectedRow[] }
+  | { phase: "uploading" }
   | { phase: "done"; inserted: number; duplicates: number; rejected: RejectedRow[] }
   | { phase: "error"; message: string };
 
@@ -64,51 +61,13 @@ const BADGE_VARIANTS: Record<FileStatus["phase"], "default" | "secondary" | "des
 // Helpers
 // ---------------------------------------------------------------------------
 
-function buildTransactions(
-  rawRows: Array<Record<string, string>>,
-  mapping: ColumnMapping,
-  sourceFile: string,
-  accountId: string,
-  positiveAmountType?: TransactionType
-): { transactions: TransactionUpload[]; rejected: RejectedRow[] } {
-  const { transactions, rejected } = readStatement({
-    rows: rawRows,
-    mapping,
-    signConvention: positiveAmountType,
-    account: { id: accountId }
-  });
-  const createdAt = new Date().toISOString();
-
-  return {
-    transactions: transactions.map((t) => {
-      const amount = centsToAmount(t.amountCents);
-      return {
-        id: transactionId(t.date, t.description, amount, t.occurrence),
-        date: t.date,
-        description: t.description,
-        amount,
-        type: t.type,
-        accountId,
-        sourceFile,
-        rawRow: JSON.stringify(t.rawRow),
-        createdAt
-      };
-    }),
-    rejected
-  };
-}
-
-// Today's Transaction id: a hash of date, description, amount and occurrence.
-// LAG-138 replaces it with a natural key enforced by the database (ADR-0005);
-// until then it must hash exactly as before, so already-stored ids stay valid.
-function transactionId(date: string, description: string, amount: number, occurrence: number): string {
-  const key = `${date}|${description}|${amount}`;
-  const s = occurrence > 1 ? `${key}|${occurrence}` : key;
-  let h = 0;
-  for (let i = 0; i < s.length; i++) {
-    h = (Math.imul(31, h) + s.charCodeAt(i)) | 0;
-  }
-  return Math.abs(h).toString(36);
+/**
+ * The rows exactly as the upload sends them: one text cell per header. Drops
+ * anything the parser adds beyond the headers and fills cells missing from
+ * short lines, so every row is a plain header → text record.
+ */
+function toStatementRows(rawRows: StatementRow[], headers: string[]): StatementRow[] {
+  return rawRows.map((row) => Object.fromEntries(headers.map((h) => [h, row[h] ?? ""])));
 }
 
 const REJECTION_LABELS: Record<RejectionReason, string> = {
@@ -279,29 +238,21 @@ export function UploadPage() {
     fileName: string,
     mapping: ColumnMapping,
     accountId: string,
-    positiveAmountType?: TransactionType
+    signConvention?: TransactionType
   ) {
     const status = fileMap.get(fileName);
     if (status?.phase !== "mapping") return;
 
-    const { transactions: txs, rejected } = buildTransactions(
-      status.rawRows,
-      mapping,
-      fileName,
-      accountId,
-      positiveAmountType
-    );
     updateFile(fileName, {
       phase: "ready",
-      transactions: txs,
-      rejected,
       headers: status.headers,
+      rows: toStatementRows(status.rawRows, status.headers),
       mapping,
       accountId,
-      positiveAmountType
+      signConvention
     });
-    if (positiveAmountType) {
-      setPendingSignConventions((prev) => new Map(prev).set(accountId, positiveAmountType));
+    if (signConvention) {
+      setPendingSignConventions((prev) => new Map(prev).set(accountId, signConvention));
     }
     setLastUsedAccountId(accountId);
   }
@@ -309,27 +260,31 @@ export function UploadPage() {
   async function handleUploadAll() {
     let uploaded = 0;
     let failed = 0;
+    let rejectedRows = 0;
 
     for (const [fileName, status] of fileMap.entries()) {
       if (status.phase !== "ready") continue;
-      updateFile(fileName, { phase: "uploading", rejected: status.rejected });
+      updateFile(fileName, { phase: "uploading" });
       try {
         const result = await uploadMutation.mutateAsync({
-          transactions: status.transactions,
-          sourceFile: fileName,
-          headers: status.headers,
-          mapping: status.mapping,
           accountId: status.accountId,
-          positiveAmountType: status.positiveAmountType
+          fileName,
+          headers: status.headers,
+          rows: status.rows,
+          mapping: status.mapping,
+          signConvention: status.signConvention
         });
         updateFile(fileName, {
           phase: "done",
           inserted: result.inserted,
           duplicates: result.duplicates,
-          rejected: status.rejected
+          rejected: result.rejected
         });
         uploaded++;
-        toast(`"${fileName}": inserted ${result.inserted}, skipped ${result.duplicates} duplicates`);
+        rejectedRows += result.rejected.length;
+        toast(
+          `"${fileName}": inserted ${result.inserted}, skipped ${result.duplicates} duplicates, rejected ${result.rejected.length}`
+        );
       } catch (err) {
         const message = err instanceof Error ? err.message : "Upload failed";
         updateFile(fileName, { phase: "error", message });
@@ -339,8 +294,8 @@ export function UploadPage() {
     }
 
     // Categorizing is the next step, so go there as soon as every file landed.
-    // A failure keeps us here — the error only shows on this page.
-    if (uploaded === 0 || failed > 0) return;
+    // A failure or a rejected row keeps us here: they only show on this page.
+    if (uploaded === 0 || failed > 0 || rejectedRows > 0) return;
 
     // The transaction list has a 30s staleTime; without this the page we are
     // about to open could render a cached list that predates the upload.
@@ -392,15 +347,13 @@ export function UploadPage() {
                 <Badge variant={BADGE_VARIANTS[status.phase]}>{BADGE_LABELS[status.phase]}</Badge>
                 {status.phase === "done" && (
                   <span className="text-muted-foreground text-xs">
-                    {status.inserted} inserted · {status.duplicates} duplicates
+                    {`${status.inserted} inserted · ${status.duplicates} duplicates · ${status.rejected.length} rejected`}
                   </span>
                 )}
                 {status.phase === "error" && <span className="text-destructive text-xs">{status.message}</span>}
               </div>
 
-              {(status.phase === "ready" || status.phase === "uploading" || status.phase === "done") && (
-                <RejectedRows fileName={name} rejected={status.rejected} />
-              )}
+              {status.phase === "done" && <RejectedRows fileName={name} rejected={status.rejected} />}
 
               {status.phase === "mapping" && (
                 <>
@@ -412,8 +365,8 @@ export function UploadPage() {
                     accounts={allAccounts}
                     initialAccountId={lastUsedAccountId}
                     initialMapping={status.suggestedMapping}
-                    onConfirm={(mapping, accountId, positiveAmountType) =>
-                      handleMappingConfirm(name, mapping, accountId, positiveAmountType)
+                    onConfirm={(mapping, accountId, signConvention) =>
+                      handleMappingConfirm(name, mapping, accountId, signConvention)
                     }
                     onCancel={() => updateFile(name, undefined)}
                   />

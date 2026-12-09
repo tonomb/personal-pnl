@@ -54,7 +54,6 @@ import {
   deleteCategoryInputSchema,
   deleteFxRateInputSchema,
   deleteTagInputSchema,
-  columnMappingSchema,
   pnlGetKpisInputSchema,
   pnlGetMonthInputSchema,
   pnlGetReportInputSchema,
@@ -63,9 +62,8 @@ import {
   tagGetReportByNameInputSchema,
   tagGetReportInputSchema,
   transactionGroupedInputSchema,
-  transactionInputSchema,
   transactionListInputSchema,
-  transactionTypeSchema,
+  transactionUploadInputSchema,
   updateAccountInputSchema,
   updateCardBenefitInputSchema,
   updateCategoryInputSchema,
@@ -242,53 +240,35 @@ export const appRouter = router({
       .input(z.object({ headers: statementHeadersSchema }))
       .query(({ input, ctx }) => getColumnMapping(ctx.db, input.headers)),
 
-    upload: publicProcedure
-      .input(
-        z.object({
-          transactions: z.array(transactionInputSchema),
-          sourceFile: z.string(),
-          headers: statementHeadersSchema,
-          mapping: columnMappingSchema,
-          accountId: z.string(),
-          // Sent when a single-Amount-column upload had to ask how this bank
-          // signs amounts; remembered on the account so later uploads don't ask.
-          positiveAmountType: transactionTypeSchema.optional()
-        })
-      )
-      .mutation(async ({ input, ctx }) => {
-        const startMs = Date.now();
-        const event: Record<string, unknown> = {
-          procedure: "transactions.upload",
-          sourceFile: input.sourceFile,
-          submittedCount: input.transactions.length,
-          mappingKind: input.mapping.kind
-        };
+    upload: publicProcedure.input(transactionUploadInputSchema).mutation(async ({ input, ctx }) => {
+      const startMs = Date.now();
+      const event: Record<string, unknown> = {
+        procedure: "transactions.upload",
+        fileName: input.fileName,
+        rowCount: input.rows.length,
+        mappingKind: input.mapping.kind
+      };
 
-        try {
-          const { inserted, duplicates } = await ingestUpload(ctx.db, {
-            transactions: input.transactions,
-            headers: input.headers,
-            mapping: input.mapping,
-            accountId: input.accountId,
-            positiveAmountType: input.positiveAmountType
-          });
-          event.duplicates = duplicates;
-          event.newCount = inserted;
-          event.outcome = "success";
-          return { inserted, duplicates, total: input.transactions.length };
-        } catch (err) {
-          event.outcome = "error";
-          event.error = {
-            message: err instanceof Error ? err.message : String(err),
-            name: err instanceof Error ? err.name : "UnknownError",
-            cause: err instanceof Error && err.cause ? String(err.cause) : undefined
-          };
-          throw err;
-        } finally {
-          event.durationMs = Date.now() - startMs;
-          logger.info(event);
-        }
-      })
+      try {
+        const result = await ingestUpload(ctx.db, input);
+        event.inserted = result.inserted;
+        event.duplicates = result.duplicates;
+        event.rejectedCount = result.rejected.length;
+        event.outcome = "success";
+        return result;
+      } catch (err) {
+        event.outcome = "error";
+        event.error = {
+          message: err instanceof Error ? err.message : String(err),
+          name: err instanceof Error ? err.name : "UnknownError",
+          cause: err instanceof Error && err.cause ? String(err.cause) : undefined
+        };
+        throw err;
+      } finally {
+        event.durationMs = Date.now() - startMs;
+        logger.info(event);
+      }
+    })
   }),
 
   pnl: router({

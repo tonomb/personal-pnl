@@ -16,7 +16,6 @@ import {
   fxRates,
   settings,
   tags,
-  transactionInputSchema,
   transactions,
   transactionTags,
   updateCategoryInputSchema,
@@ -70,29 +69,32 @@ describe("transactions.getMapping", () => {
 });
 
 describe("transactions.upload", () => {
-  const tx = {
-    id: "hash-1",
-    date: "2024-01-01",
-    description: "Coffee",
-    amount: 4.5,
-    type: "DEBIT" as const,
-    sourceFile: "bank.csv"
-  };
   const upload = {
-    transactions: [tx],
-    sourceFile: "bank.csv",
+    accountId: TEST_ACCOUNT_ID,
+    fileName: "bank.csv",
     headers: ["Date", "Description", "Amount"],
+    rows: [
+      { Date: "2024-01-01", Description: "Coffee", Amount: "4.50" },
+      { Date: "not a date", Description: "Opening balance", Amount: "5000.00" }
+    ],
     mapping: { kind: "amount" as const, date: "Date", description: "Description", amount: "Amount" },
-    accountId: TEST_ACCOUNT_ID
+    signConvention: "DEBIT" as const
   };
 
-  it("reports inserted, duplicate and total counts, and saves the mapping under the headers", async () => {
+  it("reports inserted, duplicates and rejected rows, and saves the mapping under the headers", async () => {
     const caller = makeCaller();
-    expect(await caller.transactions.upload(upload)).toEqual({ inserted: 1, duplicates: 0, total: 1 });
-    expect(await caller.transactions.upload(upload)).toEqual({ inserted: 0, duplicates: 1, total: 1 });
+    const rejected = [{ row: 2, reason: "invalid-date" }];
+    expect(await caller.transactions.upload(upload)).toEqual({ inserted: 1, duplicates: 0, rejected });
+    expect(await caller.transactions.upload(upload)).toEqual({ inserted: 0, duplicates: 1, rejected });
     expect(await caller.transactions.getMapping({ headers: ["Description", "Amount", "Date"] })).toEqual(
       upload.mapping
     );
+  });
+
+  it("answers BAD_REQUEST for a single-Amount Statement with no Sign Convention anywhere", async () => {
+    await expect(makeCaller().transactions.upload({ ...upload, signConvention: undefined })).rejects.toMatchObject({
+      code: "BAD_REQUEST"
+    });
   });
 
   // Asserted on the upload's mapping schema rather than through createCaller:
@@ -100,37 +102,6 @@ describe("transactions.upload", () => {
   it("rejects a mapping without a kind", () => {
     const legacy = { dateCol: "Date", descriptionCol: "Description", amountCol: "Amount" };
     expect(columnMappingSchema.safeParse(legacy).success).toBe(false);
-  });
-});
-
-describe("transactionInputSchema", () => {
-  const validTx = {
-    id: "hash-1",
-    date: "2024-01-01",
-    description: "Coffee",
-    amount: 4.5,
-    type: "DEBIT" as const,
-    sourceFile: "bank.csv"
-  };
-
-  it("rejects date not matching YYYY-MM-DD", () => {
-    const result = transactionInputSchema.safeParse({ ...validTx, date: "01-01-2024" });
-    expect(result.success).toBe(false);
-  });
-
-  it("rejects negative amount", () => {
-    const result = transactionInputSchema.safeParse({ ...validTx, amount: -4.5 });
-    expect(result.success).toBe(false);
-  });
-
-  it("rejects zero amount", () => {
-    const result = transactionInputSchema.safeParse({ ...validTx, amount: 0 });
-    expect(result.success).toBe(false);
-  });
-
-  it("accepts valid transaction", () => {
-    const result = transactionInputSchema.safeParse(validTx);
-    expect(result.success).toBe(true);
   });
 });
 
@@ -500,8 +471,9 @@ describe("categories.delete", () => {
     const db = makeDb();
     const [cat] = await db.insert(categories).values({ name: "Temp", groupType: "VARIABLE" }).returning();
     await db.insert(transactions).values(
-      ["tx-d-2", "tx-d-3"].map((id) => ({
+      ["tx-d-2", "tx-d-3"].map((id, i) => ({
         id,
+        occurrence: i + 1,
         date: "2024-01-01",
         description: "x",
         amountCents: cents(1),
@@ -529,6 +501,7 @@ describe("transactions.grouped", () => {
       amountCents: number;
       date: string;
       categoryId: number | null;
+      occurrence: number;
     }>
   ) => ({
     id: "tx-g-1",
@@ -579,9 +552,9 @@ describe("transactions.grouped", () => {
     await db
       .insert(transactions)
       .values([
-        baseTx({ id: "mc-1", description: "Uber", categoryId: transport!.id }),
-        baseTx({ id: "mc-2", description: "Uber", categoryId: transport!.id }),
-        baseTx({ id: "mc-3", description: "Uber", categoryId: food!.id })
+        baseTx({ id: "mc-1", description: "Uber", categoryId: transport!.id, occurrence: 1 }),
+        baseTx({ id: "mc-2", description: "Uber", categoryId: transport!.id, occurrence: 2 }),
+        baseTx({ id: "mc-3", description: "Uber", categoryId: food!.id, occurrence: 3 })
       ]);
 
     const result = await makeCaller().transactions.grouped({});
@@ -612,8 +585,8 @@ describe("transactions.grouped", () => {
     await db
       .insert(transactions)
       .values([
-        baseTx({ id: "t-1", description: "Ambig", categoryId: a!.id }),
-        baseTx({ id: "t-2", description: "Ambig", categoryId: b!.id })
+        baseTx({ id: "t-1", description: "Ambig", categoryId: a!.id, occurrence: 1 }),
+        baseTx({ id: "t-2", description: "Ambig", categoryId: b!.id, occurrence: 2 })
       ]);
 
     const result = await makeCaller().transactions.grouped({});
@@ -676,9 +649,9 @@ describe("transactions.grouped", () => {
     await db
       .insert(transactions)
       .values([
-        baseTx({ id: "u-1", description: "Shop", categoryId: food!.id }),
-        baseTx({ id: "u-2", description: "Shop", categoryId: null }),
-        baseTx({ id: "u-3", description: "Shop", categoryId: null })
+        baseTx({ id: "u-1", description: "Shop", categoryId: food!.id, occurrence: 1 }),
+        baseTx({ id: "u-2", description: "Shop", categoryId: null, occurrence: 2 }),
+        baseTx({ id: "u-3", description: "Shop", categoryId: null, occurrence: 3 })
       ]);
 
     const result = await makeCaller().transactions.grouped({});
@@ -698,6 +671,7 @@ function makePnlTx(overrides: {
   amountCents: number;
   type: "CREDIT" | "DEBIT";
   categoryId?: number | null;
+  occurrence?: number;
 }) {
   return {
     description: "tx",
@@ -968,12 +942,17 @@ describe("pnl.getKpis", () => {
     const db = makeDb();
     const [inc] = await db.insert(categories).values({ name: "Salary", groupType: "INCOME" }).returning();
     const [fix] = await db.insert(categories).values({ name: "Rent", groupType: "FIXED" }).returning();
-    await db
-      .insert(transactions)
-      .values([
-        makePnlTx({ id: "k-3a", date: "2024-03-01", amountCents: cents(1000), type: "CREDIT", categoryId: inc!.id }),
-        makePnlTx({ id: "k-3b", date: "2024-03-01", amountCents: cents(1000), type: "DEBIT", categoryId: fix!.id })
-      ]);
+    await db.insert(transactions).values([
+      makePnlTx({ id: "k-3a", date: "2024-03-01", amountCents: cents(1000), type: "CREDIT", categoryId: inc!.id }),
+      makePnlTx({
+        id: "k-3b",
+        date: "2024-03-01",
+        amountCents: cents(1000),
+        type: "DEBIT",
+        categoryId: fix!.id,
+        occurrence: 2
+      })
+    ]);
 
     const result = await makeCaller().pnl.getKpis({ month: "2024-03" });
 
@@ -1899,25 +1878,16 @@ describe("multi-currency P&L conversion", () => {
   it("stores upload amounts as integer cents (ADR-0001)", async () => {
     const caller = makeCaller();
     await caller.transactions.upload({
-      transactions: [
-        {
-          id: "cents-1",
-          date: "2024-01-01",
-          description: "Precise",
-          amount: 1.005, // naive *100 + Math.round gives 100; decimal-safe parse gives 101
-          type: "DEBIT",
-          sourceFile: "bank.csv",
-          rawRow: "{}",
-          createdAt: new Date().toISOString()
-        }
-      ],
-      sourceFile: "bank.csv",
+      accountId: TEST_ACCOUNT_ID,
+      fileName: "bank.csv",
       headers: ["D", "De", "A"],
+      // naive *100 + Math.round gives 100; decimal-safe parse gives 101
+      rows: [{ D: "2024-01-01", De: "Precise", A: "1.005" }],
       mapping: { kind: "amount", date: "D", description: "De", amount: "A" },
-      accountId: TEST_ACCOUNT_ID
+      signConvention: "DEBIT"
     });
 
-    const [stored] = await makeDb().select().from(transactions).where(eq(transactions.id, "cents-1"));
+    const [stored] = await makeDb().select().from(transactions).where(eq(transactions.description, "Precise"));
     expect(stored!.amountCents).toBe(101);
   });
 

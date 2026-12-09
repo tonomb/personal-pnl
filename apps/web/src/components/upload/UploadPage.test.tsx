@@ -66,7 +66,7 @@ function makeCsvFile(name = "bank.csv", content = CSV) {
   return new File([content], name, { type: "text/csv" });
 }
 
-/** Drops a CSV, maps its columns, and picks an account — leaving the file "Ready". */
+/** Drops a CSV and maps its columns to the account, leaving the file "Ready". Answers the Sign Convention if asked. */
 async function dropAndMap(
   user: ReturnType<typeof userEvent.setup>,
   file: File,
@@ -81,7 +81,8 @@ async function dropAndMap(
   await user.selectOptions(screen.getByRole("combobox", { name: /^amount$/i }), "Amt");
   await user.click(screen.getByRole("combobox", { name: /account/i }));
   await user.click(await screen.findByRole("option", { name: /checking/i }));
-  await user.selectOptions(screen.getByRole("combobox", { name: /positive amounts are/i }), positiveAmounts);
+  const signConvention = screen.queryByRole("combobox", { name: /positive amounts are/i });
+  if (signConvention) await user.selectOptions(signConvention, positiveAmounts);
   await user.click(screen.getByRole("button", { name: /confirm mapping/i }));
 }
 
@@ -89,7 +90,7 @@ describe("UploadPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetMappingFetch.mockResolvedValue(null);
-    mockMutateAsync.mockResolvedValue({ inserted: 1, duplicates: 0 });
+    mockMutateAsync.mockResolvedValue({ inserted: 1, duplicates: 0, rejected: [] });
   });
 
   it("redirects to categorize once every file uploads", async () => {
@@ -135,7 +136,7 @@ describe("UploadPage", () => {
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
-  it("uploads identical rows in one file as separate transactions", async () => {
+  it("sends the file's headers, raw rows and mapping, not Transactions", async () => {
     const user = userEvent.setup();
     render(<UploadPage />);
 
@@ -143,27 +144,22 @@ describe("UploadPage", () => {
     await dropAndMap(user, makeCsvFile("tolls.csv", csv));
     await user.click(await screen.findByRole("button", { name: /upload all/i }));
 
-    await waitFor(() => expect(mockMutateAsync).toHaveBeenCalled());
-    const { transactions } = mockMutateAsync.mock.calls[0]![0];
-    expect(transactions).toHaveLength(2);
-    expect(transactions[0].id).not.toBe(transactions[1].id);
-  });
-
-  it("looks up a saved mapping by the file's headers and sends headers with the chosen mapping", async () => {
-    const user = userEvent.setup();
-    render(<UploadPage />);
-
-    await dropAndMap(user, makeCsvFile());
-    await user.click(await screen.findByRole("button", { name: /upload all/i }));
-
     expect(mockGetMappingFetch).toHaveBeenCalledWith({ headers: ["Date", "Desc", "Amt"] }, expect.anything());
     await waitFor(() => expect(mockMutateAsync).toHaveBeenCalled());
-    const input = mockMutateAsync.mock.calls[0]![0];
-    expect(input.headers).toEqual(["Date", "Desc", "Amt"]);
-    expect(input.mapping).toEqual({ kind: "amount", date: "Date", description: "Desc", amount: "Amt" });
+    expect(mockMutateAsync.mock.calls[0]![0]).toEqual({
+      accountId: "acc-1",
+      fileName: "tolls.csv",
+      headers: ["Date", "Desc", "Amt"],
+      rows: [
+        { Date: "2026-01-30", Desc: "PASE SANTA FE", Amt: "11.00" },
+        { Date: "2026-01-30", Desc: "PASE SANTA FE", Amt: "11.00" }
+      ],
+      mapping: { kind: "amount", date: "Date", description: "Desc", amount: "Amt" },
+      signConvention: "CREDIT"
+    });
   });
 
-  it("reads a file with a saved Debit / Credit mapping through its Debit and Credit columns", async () => {
+  it("sends a saved Debit / Credit mapping without a Sign Convention", async () => {
     mockGetMappingFetch.mockResolvedValue({
       kind: "debit-credit",
       date: "Date",
@@ -185,56 +181,69 @@ describe("UploadPage", () => {
 
     await waitFor(() => expect(mockMutateAsync).toHaveBeenCalled());
     const sent = mockMutateAsync.mock.calls[0]![0];
-    expect(sent.mapping.kind).toBe("debit-credit");
-    expect(sent.positiveAmountType).toBeUndefined();
-    expect(sent.transactions.map((t: { type: string; amount: number }) => [t.type, t.amount])).toEqual([
-      ["DEBIT", 350.72],
-      ["CREDIT", 1000]
+    expect(sent.mapping).toEqual({
+      kind: "debit-credit",
+      date: "Date",
+      description: "Desc",
+      debit: "Out",
+      credit: "In"
+    });
+    expect(sent.signConvention).toBeUndefined();
+    expect(sent.rows).toEqual([
+      { Date: "2026-01-30", Desc: "UBER EATS", Out: "350.72", In: "" },
+      { Date: "2026-01-31", Desc: "PAYROLL", Out: "", In: "1000.00" }
     ]);
   });
 
-  it("shows each file's rejected rows with reason and row number, and uploads only the readable rows", async () => {
+  it("shows each file's inserted, duplicates and rejected counts, and the reason for each rejected row", async () => {
+    mockMutateAsync.mockResolvedValue({
+      inserted: 1,
+      duplicates: 2,
+      rejected: [
+        { row: 2, reason: "invalid-date" },
+        { row: 3, reason: "missing-description" },
+        { row: 4, reason: "invalid-amount" },
+        { row: 5, reason: "ambiguous-amount" }
+      ]
+    });
     const user = userEvent.setup();
     render(<UploadPage />);
 
-    const csv = [
-      "Date,Desc,Amt",
-      "2026-01-30,UBER EATS,350.72",
-      "Saldo inicial,,5000.00",
-      "2026-01-31,,12.00",
-      "2026-01-31,OXXO,",
-      "2026-01-31,OXXO,0.00"
-    ].join("\n");
-    await dropAndMap(user, makeCsvFile("bank.csv", csv));
+    await dropAndMap(user, makeCsvFile());
+    await user.click(await screen.findByRole("button", { name: /upload all/i }));
 
-    const rejected = await screen.findByRole("list", { name: /rejected rows in bank\.csv/i });
+    expect(await screen.findByText("1 inserted · 2 duplicates · 4 rejected")).toBeInTheDocument();
+    const rejected = screen.getByRole("list", { name: /rejected rows in bank\.csv/i });
     expect(Array.from(rejected.querySelectorAll("li"), (li) => li.textContent)).toEqual([
       "Row 2: invalid date",
       "Row 3: missing description",
       "Row 4: invalid amount",
-      "Row 5: invalid amount"
+      "Row 5: both Debit and Credit filled"
     ]);
-
-    await user.click(screen.getByRole("button", { name: /upload all/i }));
-    await waitFor(() => expect(mockMutateAsync).toHaveBeenCalled());
-    const { transactions } = mockMutateAsync.mock.calls[0]![0];
-    expect(transactions.map((t: { description: string; amount: number }) => [t.description, t.amount])).toEqual([
-      ["UBER EATS", 350.72]
-    ]);
-    expect(await screen.findByRole("list", { name: /rejected rows in bank\.csv/i })).toBeInTheDocument();
+    // Stays here so the rejected rows can be read.
+    expect(mockNavigate).not.toHaveBeenCalled();
   });
 
-  it("types amounts by the sign convention answered for the account and sends it to be saved", async () => {
+  it("asks the Sign Convention once per new Account in a batch and sends it with every file", async () => {
     const user = userEvent.setup();
     render(<UploadPage />);
 
-    const csv = "Date,Desc,Amt\n2026-01-30,UBER EATS,350.72\n2026-01-29,GRACIAS POR SU PAGO,-44317.81\n";
-    await dropAndMap(user, makeCsvFile("amex.csv", csv), "DEBIT");
+    await dropAndMap(user, makeCsvFile("january.csv"), "DEBIT");
+
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await user.upload(input, [makeCsvFile("february.csv")]);
+    await screen.findByRole("combobox", { name: /^date$/i });
+    await user.selectOptions(screen.getByRole("combobox", { name: /^date$/i }), "Date");
+    await user.selectOptions(screen.getByRole("combobox", { name: /^description$/i }), "Desc");
+    await user.selectOptions(screen.getByRole("combobox", { name: /^amount$/i }), "Amt");
+    expect(screen.queryByRole("combobox", { name: /positive amounts are/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /confirm mapping/i }));
     await user.click(await screen.findByRole("button", { name: /upload all/i }));
 
-    await waitFor(() => expect(mockMutateAsync).toHaveBeenCalled());
-    const input = mockMutateAsync.mock.calls[0]![0];
-    expect(input.positiveAmountType).toBe("DEBIT");
-    expect(input.transactions.map((t: { type: string }) => t.type)).toEqual(["DEBIT", "CREDIT"]);
+    await waitFor(() => expect(mockMutateAsync).toHaveBeenCalledTimes(2));
+    expect(mockMutateAsync.mock.calls.map(([sent]) => [sent.fileName, sent.signConvention])).toEqual([
+      ["january.csv", "DEBIT"],
+      ["february.csv", "DEBIT"]
+    ]);
   });
 });

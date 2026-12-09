@@ -69,7 +69,10 @@ describe("readStatement", () => {
       { cell: " 1 234.5 ", cents: 123450, type: "CREDIT" },
       { cell: "+12", cents: 1200, type: "CREDIT" },
       { cell: ".5", cents: 50, type: "CREDIT" },
-      { cell: "0.1", cents: 10, type: "CREDIT" } // exact cents, no float drift
+      { cell: "0.1", cents: 10, type: "CREDIT" }, // exact cents, no float drift
+      { cell: "1,234,567.89", cents: 123456789, type: "CREDIT" },
+      { cell: "999,999", cents: 99999900, type: "CREDIT" },
+      { cell: "12.", cents: 1200, type: "CREDIT" }
     ])("reads $cell as $cents cents ($type)", ({ cell, cents, type }) => {
       const { transactions } = readAmountRows([{ Fecha: "2026-01-31", Concepto: "OXXO", Importe: cell }]);
       expect(transactions.map((t) => [t.amountCents, t.type])).toEqual([[cents, type]]);
@@ -114,7 +117,18 @@ describe("readStatement", () => {
       { why: "amount with stray text", cells: { Importe: "12.50 MXN" }, reason: "invalid-amount" },
       { why: "two decimal points", cells: { Importe: "1.2.3" }, reason: "invalid-amount" },
       { why: "zero amount", cells: { Importe: "$0.00" }, reason: "invalid-amount" },
-      { why: "amount rounding to zero cents", cells: { Importe: "0.001" }, reason: "invalid-amount" }
+      { why: "amount rounding to zero cents", cells: { Importe: "0.001" }, reason: "invalid-amount" },
+      // Unreadable in the supported format: rejected rather than misread.
+      { why: "European amount", cells: { Importe: "1.234,56" }, reason: "invalid-amount" },
+      { why: "comma after the decimal point", cells: { Importe: "1.234,5" }, reason: "invalid-amount" },
+      { why: "more than 2 decimal places", cells: { Importe: "12.345" }, reason: "invalid-amount" },
+      { why: "3 decimals after thousands", cells: { Importe: "1,234.567" }, reason: "invalid-amount" },
+      { why: "decimal comma", cells: { Importe: "12,34" }, reason: "invalid-amount" },
+      { why: "misplaced thousands separator", cells: { Importe: "1,23,456.00" }, reason: "invalid-amount" },
+      { why: "leading comma", cells: { Importe: ",123" }, reason: "invalid-amount" },
+      { why: "trailing comma", cells: { Importe: "1,234," }, reason: "invalid-amount" },
+      { why: "doubled comma", cells: { Importe: "1,,234" }, reason: "invalid-amount" },
+      { why: "comma in the fraction", cells: { Importe: ".5,0" }, reason: "invalid-amount" }
     ])("rejects a single-Amount row with $why as $reason", ({ cells, reason }) => {
       const { transactions, rejected } = readAmountRows([good, { ...good, ...cells }]);
       expect(transactions).toHaveLength(1);
@@ -125,6 +139,7 @@ describe("readStatement", () => {
       { why: "neither Debit nor Credit", Cargo: "", Abono: " ", reason: "invalid-amount" },
       { why: "an unreadable Debit", Cargo: "n/a", Abono: "", reason: "invalid-amount" },
       { why: "a zero Credit", Cargo: "", Abono: "0", reason: "invalid-amount" },
+      { why: "a European Debit", Cargo: "1.234,56", Abono: "", reason: "invalid-amount" },
       { why: "both Debit and Credit", Cargo: "10", Abono: "10", reason: "ambiguous-amount" }
     ])("rejects a Debit/Credit row with $why as $reason", ({ Cargo, Abono, reason }) => {
       const { transactions, rejected } = readDebitCreditRows([{ Fecha: "2026-01-31", Concepto: "OXXO", Cargo, Abono }]);

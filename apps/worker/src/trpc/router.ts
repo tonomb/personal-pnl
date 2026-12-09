@@ -1,38 +1,50 @@
 import { initTRPC, TRPCError } from "@trpc/server";
-import { and, count, eq, inArray, isNull } from "drizzle-orm";
 import { WorkersLogger } from "workers-tagged-logger";
 import { z } from "zod";
 
 import {
-  batchChunked,
-  CategoryNameTakenError,
-  CategoryNotFoundError,
-  createCategory,
-  deleteCategory,
-  listCategories,
-  updateCategory,
-  buildTagReport,
+  addCardBenefit,
+  assignTag,
+  categorizeTransactions,
   computeKpiSummary,
   computeMonthlyPnl,
   computePnlReport,
+  ConflictError,
+  createAccount,
+  createCategory,
+  createTag,
+  deleteAccount,
+  deleteCardBenefit,
+  deleteCategory,
   deleteFxRate,
-  findTagByName,
+  deleteTag,
   FxRateMissingError,
+  getColumnMapping,
   getSettings,
+  getTagReport,
+  getTagReportByName,
   groupedTransactions,
-  insertTransactions,
-  listTransactionsWithTags,
+  ingestUpload,
+  InvalidInputError,
+  listAccounts,
+  listCardBenefits,
+  listCategories,
   listFxRates,
+  listTags,
+  listTransactionsWithTags,
+  NotFoundError,
+  removeTag,
+  updateAccount,
+  updateCardBenefit,
+  updateCategory,
   updateSettings,
+  upsertCardBenefit,
   upsertFxRate
 } from "@pnl/db";
-import type { CardBenefit, GroupedTransactionsResult, KpiSummary } from "@pnl/types";
+import type { GroupedTransactionsResult, KpiSummary } from "@pnl/types";
 import {
-  accounts,
   assignTagInputSchema,
-  cardBenefits,
   categorizeInputSchema,
-  columnMappings,
   createAccountInputSchema,
   createCardBenefitInputSchema,
   createCategoryInputSchema,
@@ -49,12 +61,9 @@ import {
   removeTagInputSchema,
   tagGetReportByNameInputSchema,
   tagGetReportInputSchema,
-  tags,
   transactionGroupedInputSchema,
   transactionInputSchema,
   transactionListInputSchema,
-  transactions,
-  transactionTags,
   transactionTypeSchema,
   updateAccountInputSchema,
   updateCardBenefitInputSchema,
@@ -80,32 +89,25 @@ const t = initTRPC.context<TRPCContext>().create({
 });
 
 export const router = t.router;
-export const publicProcedure = t.procedure;
 
-async function withFxErrorMapped<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (err) {
-    if (err instanceof FxRateMissingError) {
-      throw new TRPCError({ code: "PRECONDITION_FAILED", message: err.message, cause: err });
-    }
-    throw err;
-  }
-}
+// `@pnl/db` reports failures as typed errors (subclasses included); map the type
+// to a tRPC code here so procedures never inspect messages or driver errors.
+const CODE_BY_ERROR: ReadonlyArray<readonly [new (...args: never[]) => Error, TRPCError["code"]]> = [
+  [NotFoundError, "NOT_FOUND"],
+  [ConflictError, "CONFLICT"],
+  [InvalidInputError, "BAD_REQUEST"],
+  [FxRateMissingError, "PRECONDITION_FAILED"]
+];
 
-async function withCategoryErrors<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (err) {
-    if (err instanceof CategoryNotFoundError) {
-      throw new TRPCError({ code: "NOT_FOUND", message: err.message, cause: err });
-    }
-    if (err instanceof CategoryNameTakenError) {
-      throw new TRPCError({ code: "CONFLICT", message: err.message, cause: err });
-    }
-    throw err;
+export const publicProcedure = t.procedure.use(async ({ next }) => {
+  const result = await next();
+  if (!result.ok) {
+    const cause = result.error.cause;
+    const mapped = CODE_BY_ERROR.find(([type]) => cause instanceof type);
+    if (mapped && cause) throw new TRPCError({ code: mapped[1], message: cause.message, cause });
   }
-}
+  return result;
+});
 
 export const appRouter = router({
   health: router({
@@ -123,118 +125,41 @@ export const appRouter = router({
   fxRates: router({
     list: publicProcedure.query(({ ctx }) => listFxRates(ctx.db)),
 
-    upsert: publicProcedure.input(upsertFxRateInputSchema).mutation(async ({ input, ctx }) => {
-      try {
-        return await upsertFxRate(ctx.db, input);
-      } catch (err) {
-        throw new TRPCError({ code: "BAD_REQUEST", message: err instanceof Error ? err.message : String(err) });
-      }
-    }),
+    upsert: publicProcedure.input(upsertFxRateInputSchema).mutation(({ input, ctx }) => upsertFxRate(ctx.db, input)),
 
-    delete: publicProcedure.input(deleteFxRateInputSchema).mutation(async ({ input, ctx }) => {
-      const deleted = await deleteFxRate(ctx.db, input.id);
-      if (!deleted) throw new TRPCError({ code: "NOT_FOUND", message: `FX rate ${input.id} not found` });
-      return deleted;
-    })
+    delete: publicProcedure.input(deleteFxRateInputSchema).mutation(({ input, ctx }) => deleteFxRate(ctx.db, input.id))
   }),
 
   accounts: router({
-    list: publicProcedure.query(async ({ ctx }) => {
-      const accs = await ctx.db.select().from(accounts).orderBy(accounts.createdAt);
-      if (accs.length === 0) return [];
-      const benefits = await ctx.db
-        .select()
-        .from(cardBenefits)
-        .where(
-          inArray(
-            cardBenefits.accountId,
-            accs.map((a) => a.id)
-          )
-        );
-      const benefitsByAccount = new Map<string, CardBenefit[]>();
-      for (const b of benefits) {
-        const list = benefitsByAccount.get(b.accountId) ?? [];
-        list.push(b);
-        benefitsByAccount.set(b.accountId, list);
-      }
-      return accs.map((a) => ({ ...a, benefits: benefitsByAccount.get(a.id) ?? [] }));
-    }),
+    list: publicProcedure.query(({ ctx }) => listAccounts(ctx.db)),
 
-    create: publicProcedure.input(createAccountInputSchema).mutation(async ({ input, ctx }) => {
-      const id = crypto.randomUUID();
-      const [created] = await ctx.db
-        .insert(accounts)
-        .values({ id, ...input })
-        .returning();
-      return { ...created!, benefits: [] };
-    }),
+    create: publicProcedure.input(createAccountInputSchema).mutation(({ input, ctx }) => createAccount(ctx.db, input)),
 
-    update: publicProcedure.input(updateAccountInputSchema).mutation(async ({ input, ctx }) => {
-      const { id, ...patch } = input;
-      const [updated] = await ctx.db.update(accounts).set(patch).where(eq(accounts.id, id)).returning();
-      if (!updated) throw new TRPCError({ code: "NOT_FOUND", message: `Account ${id} not found` });
-      return updated;
-    }),
+    update: publicProcedure.input(updateAccountInputSchema).mutation(({ input, ctx }) => updateAccount(ctx.db, input)),
 
-    delete: publicProcedure.input(deleteAccountInputSchema).mutation(async ({ input, ctx }) => {
-      const [deleted] = await ctx.db.delete(accounts).where(eq(accounts.id, input.id)).returning({ id: accounts.id });
-      if (!deleted) throw new TRPCError({ code: "NOT_FOUND", message: `Account ${input.id} not found` });
-      return { deletedId: deleted.id };
-    }),
+    delete: publicProcedure
+      .input(deleteAccountInputSchema)
+      .mutation(({ input, ctx }) => deleteAccount(ctx.db, input.id)),
 
-    addBenefit: publicProcedure.input(createCardBenefitInputSchema).mutation(async ({ input, ctx }) => {
-      const id = crypto.randomUUID();
-      const [created] = await ctx.db
-        .insert(cardBenefits)
-        .values({ id, ...input })
-        .returning();
-      return created!;
-    }),
+    addBenefit: publicProcedure
+      .input(createCardBenefitInputSchema)
+      .mutation(({ input, ctx }) => addCardBenefit(ctx.db, input)),
 
-    updateBenefit: publicProcedure.input(updateCardBenefitInputSchema).mutation(async ({ input, ctx }) => {
-      const { id, ...patch } = input;
-      const filtered = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
-      if (Object.keys(filtered).length === 0) {
-        const [existing] = await ctx.db.select().from(cardBenefits).where(eq(cardBenefits.id, id)).limit(1);
-        if (!existing) throw new TRPCError({ code: "NOT_FOUND", message: `Card benefit ${id} not found` });
-        return existing;
-      }
-      const [updated] = await ctx.db.update(cardBenefits).set(filtered).where(eq(cardBenefits.id, id)).returning();
-      if (!updated) throw new TRPCError({ code: "NOT_FOUND", message: `Card benefit ${id} not found` });
-      return updated;
-    }),
+    updateBenefit: publicProcedure
+      .input(updateCardBenefitInputSchema)
+      .mutation(({ input, ctx }) => updateCardBenefit(ctx.db, input)),
 
-    deleteBenefit: publicProcedure.input(deleteCardBenefitInputSchema).mutation(async ({ input, ctx }) => {
-      const [deleted] = await ctx.db
-        .delete(cardBenefits)
-        .where(eq(cardBenefits.id, input.id))
-        .returning({ id: cardBenefits.id });
-      if (!deleted) throw new TRPCError({ code: "NOT_FOUND", message: `Card benefit ${input.id} not found` });
-      return { deletedId: deleted.id };
-    })
+    deleteBenefit: publicProcedure
+      .input(deleteCardBenefitInputSchema)
+      .mutation(({ input, ctx }) => deleteCardBenefit(ctx.db, input.id))
   }),
 
   cardBenefits: router({
-    list: publicProcedure.query(async ({ ctx }) => {
-      return ctx.db.select().from(cardBenefits).orderBy(cardBenefits.accountId, cardBenefits.categoryGroup);
-    }),
+    list: publicProcedure.query(({ ctx }) => listCardBenefits(ctx.db)),
 
-    upsert: publicProcedure.input(upsertCardBenefitInputSchema).mutation(async ({ input, ctx }) => {
-      const id = crypto.randomUUID();
-      const [result] = await ctx.db
-        .insert(cardBenefits)
-        .values({ id, ...input })
-        .onConflictDoUpdate({
-          target: [cardBenefits.accountId, cardBenefits.categoryGroup],
-          set: {
-            rewardType: input.rewardType,
-            rewardRate: input.rewardRate,
-            notes: input.notes ?? null
-          }
-        })
-        .returning();
-      return result!;
-    })
+    upsert: publicProcedure
+      .input(upsertCardBenefitInputSchema)
+      .mutation(({ input, ctx }) => upsertCardBenefit(ctx.db, input))
   }),
 
   categories: router({
@@ -242,98 +167,39 @@ export const appRouter = router({
 
     create: publicProcedure
       .input(createCategoryInputSchema)
-      .mutation(({ input, ctx }) => withCategoryErrors(() => createCategory(ctx.db, input))),
+      .mutation(({ input, ctx }) => createCategory(ctx.db, input)),
 
     update: publicProcedure
       .input(updateCategoryInputSchema)
-      .mutation(({ input, ctx }) => withCategoryErrors(() => updateCategory(ctx.db, input))),
+      .mutation(({ input, ctx }) => updateCategory(ctx.db, input)),
 
     delete: publicProcedure
       .input(deleteCategoryInputSchema)
-      .mutation(({ input, ctx }) => withCategoryErrors(() => deleteCategory(ctx.db, input.id)))
+      .mutation(({ input, ctx }) => deleteCategory(ctx.db, input.id))
   }),
 
   tags: router({
-    list: publicProcedure.query(async ({ ctx }) => {
-      const rows = await ctx.db
-        .select({
-          id: tags.id,
-          name: tags.name,
-          color: tags.color,
-          createdAt: tags.createdAt,
-          transactionCount: count(transactionTags.transactionId)
-        })
-        .from(tags)
-        .leftJoin(transactionTags, eq(transactionTags.tagId, tags.id))
-        .groupBy(tags.id)
-        .orderBy(tags.name);
-      return rows;
-    }),
+    list: publicProcedure.query(({ ctx }) => listTags(ctx.db)),
 
-    create: publicProcedure.input(createTagInputSchema).mutation(async ({ input, ctx }) => {
-      const id = crypto.randomUUID();
-      try {
-        const [created] = await ctx.db.insert(tags).values({ id, name: input.name, color: input.color }).returning();
-        return created!;
-      } catch (err) {
-        const causeMessage = err instanceof Error && err.cause instanceof Error ? err.cause.message : "";
-        if (/UNIQUE constraint failed.*tags\.name/i.test(causeMessage)) {
-          throw new TRPCError({ code: "CONFLICT", message: `Tag name "${input.name}" already exists` });
-        }
-        throw err;
-      }
-    }),
+    create: publicProcedure.input(createTagInputSchema).mutation(({ input, ctx }) => createTag(ctx.db, input)),
 
-    delete: publicProcedure.input(deleteTagInputSchema).mutation(async ({ input, ctx }) => {
-      const [deleted] = await ctx.db.delete(tags).where(eq(tags.id, input.id)).returning({ id: tags.id });
-      if (!deleted) {
-        throw new TRPCError({ code: "NOT_FOUND", message: `Tag ${input.id} not found` });
-      }
-      return { deletedId: deleted.id };
-    }),
+    delete: publicProcedure.input(deleteTagInputSchema).mutation(({ input, ctx }) => deleteTag(ctx.db, input.id)),
 
-    assignToTransactions: publicProcedure.input(assignTagInputSchema).mutation(async ({ input, ctx }) => {
-      const tagExists = await ctx.db.select({ id: tags.id }).from(tags).where(eq(tags.id, input.tagId)).limit(1);
-      if (tagExists.length === 0) {
-        throw new TRPCError({ code: "NOT_FOUND", message: `Tag ${input.tagId} not found` });
-      }
+    assignToTransactions: publicProcedure
+      .input(assignTagInputSchema)
+      .mutation(({ input, ctx }) => assignTag(ctx.db, input)),
 
-      const rows = input.transactionIds.map((transactionId) => ({ transactionId, tagId: input.tagId }));
-      // 2 bound params per row.
-      await batchChunked(ctx.db, rows, 45, (chunk) =>
-        ctx.db
-          .insert(transactionTags)
-          .values(chunk)
-          .onConflictDoNothing({ target: [transactionTags.transactionId, transactionTags.tagId] })
-      );
-      return { assigned: input.transactionIds.length };
-    }),
+    removeFromTransactions: publicProcedure
+      .input(removeTagInputSchema)
+      .mutation(({ input, ctx }) => removeTag(ctx.db, input)),
 
-    removeFromTransactions: publicProcedure.input(removeTagInputSchema).mutation(async ({ input, ctx }) => {
-      // 1 (tagId) + N (transactionIds) params per statement.
-      await batchChunked(ctx.db, input.transactionIds, 90, (chunk) =>
-        ctx.db
-          .delete(transactionTags)
-          .where(and(eq(transactionTags.tagId, input.tagId), inArray(transactionTags.transactionId, chunk)))
-      );
-      return { removed: input.transactionIds.length };
-    }),
+    getReport: publicProcedure
+      .input(tagGetReportInputSchema)
+      .query(({ input, ctx }) => getTagReport(ctx.db, input.tagId)),
 
-    getReport: publicProcedure.input(tagGetReportInputSchema).query(async ({ input, ctx }) => {
-      const [tag] = await ctx.db.select().from(tags).where(eq(tags.id, input.tagId)).limit(1);
-      if (!tag) {
-        throw new TRPCError({ code: "NOT_FOUND", message: `Tag ${input.tagId} not found` });
-      }
-      return withFxErrorMapped(() => buildTagReport(ctx.db, tag));
-    }),
-
-    getReportByName: publicProcedure.input(tagGetReportByNameInputSchema).query(async ({ input, ctx }) => {
-      const tag = await findTagByName(ctx.db, input.name);
-      if (!tag) {
-        throw new TRPCError({ code: "NOT_FOUND", message: `No tag matches "${input.name}"` });
-      }
-      return withFxErrorMapped(() => buildTagReport(ctx.db, tag));
-    })
+    getReportByName: publicProcedure
+      .input(tagGetReportByNameInputSchema)
+      .query(async ({ input, ctx }) => (await getTagReportByName(ctx.db, input.name)).report)
   }),
 
   transactions: router({
@@ -344,7 +210,7 @@ export const appRouter = router({
     grouped: publicProcedure
       .input(transactionGroupedInputSchema)
       .query(({ input, ctx }): Promise<GroupedTransactionsResult> => {
-        return withFxErrorMapped(() => groupedTransactions(ctx.db, input));
+        return groupedTransactions(ctx.db, input);
       }),
 
     categorize: publicProcedure.input(categorizeInputSchema).mutation(async ({ input, ctx }) => {
@@ -355,11 +221,9 @@ export const appRouter = router({
         categoryId: input.categoryId
       };
       try {
-        await batchChunked(ctx.db, input.ids, 90, (chunk) =>
-          ctx.db.update(transactions).set({ categoryId: input.categoryId }).where(inArray(transactions.id, chunk))
-        );
+        const result = await categorizeTransactions(ctx.db, input);
         event.outcome = "success";
-        return { updated: input.ids.length };
+        return result;
       } catch (err) {
         event.outcome = "error";
         event.error = {
@@ -373,15 +237,9 @@ export const appRouter = router({
       }
     }),
 
-    getMapping: publicProcedure.input(z.object({ fingerprint: z.string() })).query(async ({ input, ctx }) => {
-      const result = await ctx.db
-        .select()
-        .from(columnMappings)
-        .where(eq(columnMappings.fileFingerprint, input.fingerprint))
-        .limit(1);
-
-      return result[0] ?? null;
-    }),
+    getMapping: publicProcedure
+      .input(z.object({ fingerprint: z.string() }))
+      .query(({ input, ctx }) => getColumnMapping(ctx.db, input.fingerprint)),
 
     upload: publicProcedure
       .input(
@@ -405,29 +263,12 @@ export const appRouter = router({
         };
 
         try {
-          await ctx.db
-            .insert(columnMappings)
-            .values(input.mapping)
-            .onConflictDoUpdate({
-              target: columnMappings.fileFingerprint,
-              set: {
-                dateCol: input.mapping.dateCol,
-                descriptionCol: input.mapping.descriptionCol,
-                amountCol: input.mapping.amountCol,
-                debitCol: input.mapping.debitCol,
-                creditCol: input.mapping.creditCol
-              }
-            });
-          event.mappingUpserted = true;
-
-          if (input.positiveAmountType) {
-            await ctx.db
-              .update(accounts)
-              .set({ positiveAmountType: input.positiveAmountType })
-              .where(and(eq(accounts.id, input.accountId), isNull(accounts.positiveAmountType)));
-          }
-
-          const { inserted, duplicates } = await insertTransactions(ctx.db, input.transactions, input.accountId);
+          const { inserted, duplicates } = await ingestUpload(ctx.db, {
+            transactions: input.transactions,
+            mapping: input.mapping,
+            accountId: input.accountId,
+            positiveAmountType: input.positiveAmountType
+          });
           event.duplicates = duplicates;
           event.newCount = inserted;
           event.outcome = "success";
@@ -449,15 +290,15 @@ export const appRouter = router({
 
   pnl: router({
     getReport: publicProcedure.input(pnlGetReportInputSchema).query(({ input, ctx }) => {
-      return withFxErrorMapped(() => computePnlReport(ctx.db, input.year));
+      return computePnlReport(ctx.db, input.year);
     }),
 
     getKpis: publicProcedure.input(pnlGetKpisInputSchema).query(({ input, ctx }): Promise<KpiSummary> => {
-      return withFxErrorMapped(() => computeKpiSummary(ctx.db, input.month));
+      return computeKpiSummary(ctx.db, input.month);
     }),
 
     getMonth: publicProcedure.input(pnlGetMonthInputSchema).query(async ({ input, ctx }) => {
-      const { pnl } = await withFxErrorMapped(() => computeMonthlyPnl(ctx.db, input.month));
+      const { pnl } = await computeMonthlyPnl(ctx.db, input.month);
       return pnl;
     })
   })

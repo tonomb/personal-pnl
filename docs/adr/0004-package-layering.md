@@ -10,4 +10,6 @@
 
 The engine is the only place P&L semantics live (the interface is the test surface); `@pnl/db` is the only place SQL and FX conversion live. Putting queries in a shared package (rather than in the worker) is deliberate: both the API worker and the MCP worker consume them.
 
+Apps open the database with `openPnlDb(d1)` and never import `drizzle-orm` or table objects; ESLint enforces this via `appDbBoundaryConfig` in `@repo/eslint-config` (tests are exempt so they can seed tables). `@pnl/db` reports every expected failure as one of a fixed set of typed errors (`NotFoundError`, `ConflictError`, `InvalidInputError`, `FxRateMissingError`; more specific errors such as `TagNotMatchedError` or `CategoryNameTakenError` subclass one of these) rather than returning `null`. Each app maps them in one place: the worker's tRPC procedure middleware and the MCP worker's tool-registration helper.
+
 The `AppRouter` type lives at the worker's seam (`pnl-api/router`, type-only import from the web) and is derived from the real router — the hand-mirrored router stub that previously lived in `@pnl/types` drifted from the implementation and was deleted.

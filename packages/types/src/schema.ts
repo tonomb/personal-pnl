@@ -342,6 +342,16 @@ export const deleteCategoryInputSchema = z.object({ id: z.number().int() });
 
 export type CreateCategoryInput = z.infer<typeof createCategoryInputSchema>;
 export type UpdateCategoryInput = z.infer<typeof updateCategoryInputSchema>;
+// Inputs to the `@pnl/db` write functions. `z.input` so optional fields with
+// schema defaults stay optional for direct (non-tRPC) callers.
+export type CreateAccountInput = z.input<typeof createAccountInputSchema>;
+export type UpdateAccountInput = z.input<typeof updateAccountInputSchema>;
+export type CreateCardBenefitInput = z.input<typeof createCardBenefitInputSchema>;
+export type UpdateCardBenefitInput = z.input<typeof updateCardBenefitInputSchema>;
+export type CreateTagInput = z.input<typeof createTagInputSchema>;
+export type TagLinkInput = z.input<typeof assignTagInputSchema>;
+export type CategorizeInput = z.input<typeof categorizeInputSchema>;
+export type ColumnMappingInput = z.input<typeof insertColumnMappingSchema>;
 
 export const pnlGetReportInputSchema = z.object({
   year: z.number().int().min(2000).max(2100)

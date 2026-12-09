@@ -1,26 +1,46 @@
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
 
 import { centsToAmount } from "@pnl/money";
 import { summarizeTagRows } from "@pnl/engine";
 import { accounts, categories, tags, transactionTags, transactions } from "@pnl/types";
 
-import { batchChunked } from "./batch";
+import { batchChunked, insertParamsPerRow } from "./batch";
+import { monthOf } from "./dialect";
+import { ConflictError, isUniqueViolation, NotFoundError } from "./errors";
 import { loadFxContext } from "./fx";
 
 import type { TagReportRow } from "@pnl/engine";
-import type { Tag, TagReport, TagReportByNameResult, TagReportTransaction } from "@pnl/types";
+import type {
+  CreateTagInput,
+  Tag,
+  TagLinkInput,
+  TagReport,
+  TagReportByNameResult,
+  TagReportTransaction,
+  TagWithCount
+} from "@pnl/types";
 import type { PnlDb } from "./client";
 
+/** No Tag name contains the searched text. Carries every Tag name so callers can suggest one. */
+export class TagNotMatchedError extends NotFoundError {
+  readonly availableTags: string[];
+
+  constructor(name: string, availableTags: string[]) {
+    super(`No tag matches "${name}"`);
+    this.name = "TagNotMatchedError";
+    this.availableTags = availableTags;
+  }
+}
+
 /**
- * All tags for the given transactions, keyed by transaction id. Batched at 90
- * ids per statement to stay under D1's 100-bound-param limit.
+ * All tags for the given transactions, keyed by transaction id.
  */
 export async function tagsByTransactionId(db: PnlDb, txIds: string[]): Promise<Map<string, Tag[]>> {
   const tagsByTx = new Map<string, Tag[]>();
   if (txIds.length === 0) return tagsByTx;
 
   type TagJoinRow = { transactionId: string; id: string; name: string; color: string; createdAt: string };
-  const tagRowsBatched = (await batchChunked(db, txIds, 90, (chunk) =>
+  const tagRowsBatched = (await batchChunked(db, txIds, { paramsPerRow: 1 }, (chunk) =>
     db
       .select({
         transactionId: transactionTags.transactionId,
@@ -48,12 +68,12 @@ export async function tagsByTransactionId(db: PnlDb, txIds: string[]): Promise<M
  * follow the direction-from-category rule (ADR-0002); the transaction list
  * stays in each row's original currency.
  */
-export async function buildTagReport(db: PnlDb, tag: Tag): Promise<TagReport> {
+async function buildTagReport(db: PnlDb, tag: Tag): Promise<TagReport> {
   const rows = await db
     .select({
       id: transactions.id,
       date: transactions.date,
-      month: sql<string>`strftime('%Y-%m', ${transactions.date})`,
+      month: monthOf(transactions.date),
       description: transactions.description,
       amountCents: transactions.amountCents,
       currency: accounts.currency,
@@ -117,7 +137,7 @@ export async function listTagNames(db: PnlDb): Promise<string[]> {
   return rows.map((r) => r.name);
 }
 
-export async function findTagByName(db: PnlDb, name: string): Promise<Tag | null> {
+async function findTagByName(db: PnlDb, name: string): Promise<Tag | null> {
   const [tag] = await db
     .select()
     .from(tags)
@@ -127,11 +147,88 @@ export async function findTagByName(db: PnlDb, name: string): Promise<Tag | null
   return tag ?? null;
 }
 
-export async function getTagReportByName(db: PnlDb, name: string): Promise<TagReportByNameResult | null> {
+/**
+ * The report for the shortest Tag whose name contains `name` (case-insensitive),
+ * plus every Tag name. Throws TagNotMatchedError, carrying those names, on a miss.
+ */
+export async function getTagReportByName(db: PnlDb, name: string): Promise<TagReportByNameResult> {
   const availableTags = await listTagNames(db);
   const tag = await findTagByName(db, name);
-  if (!tag) return null;
+  if (!tag) throw new TagNotMatchedError(name, availableTags);
 
   const report = await buildTagReport(db, tag);
   return { report, availableTags };
+}
+
+/** Every Tag ordered by name, with how many Transactions carry it. */
+export async function listTags(db: PnlDb): Promise<TagWithCount[]> {
+  return db
+    .select({
+      id: tags.id,
+      name: tags.name,
+      color: tags.color,
+      createdAt: tags.createdAt,
+      transactionCount: count(transactionTags.transactionId)
+    })
+    .from(tags)
+    .leftJoin(transactionTags, eq(transactionTags.tagId, tags.id))
+    .groupBy(tags.id)
+    .orderBy(tags.name);
+}
+
+/** Throws ConflictError when a Tag with that name already exists. */
+export async function createTag(db: PnlDb, input: CreateTagInput): Promise<Tag> {
+  try {
+    const [created] = await db
+      .insert(tags)
+      .values({ id: crypto.randomUUID(), name: input.name, color: input.color })
+      .returning();
+    return created!;
+  } catch (err) {
+    if (isUniqueViolation(err, "tags", "name")) {
+      throw new ConflictError(`Tag name "${input.name}" already exists`);
+    }
+    throw err;
+  }
+}
+
+/** Delete a Tag; its Transaction links go with it (FK cascade). Throws NotFoundError for an unknown id. */
+export async function deleteTag(db: PnlDb, id: string): Promise<{ deletedId: string }> {
+  const [deleted] = await db.delete(tags).where(eq(tags.id, id)).returning({ id: tags.id });
+  if (!deleted) throw new NotFoundError(`Tag ${id} not found`);
+  return { deletedId: deleted.id };
+}
+
+/** Link a Tag to Transactions; already-linked pairs are left alone. Throws NotFoundError for an unknown Tag. */
+export async function assignTag(db: PnlDb, input: TagLinkInput): Promise<{ assigned: number }> {
+  await getTag(db, input.tagId);
+  const rows = input.transactionIds.map((transactionId) => ({ transactionId, tagId: input.tagId }));
+  await batchChunked(db, rows, { paramsPerRow: insertParamsPerRow(transactionTags) }, (chunk) =>
+    db
+      .insert(transactionTags)
+      .values(chunk)
+      .onConflictDoNothing({ target: [transactionTags.transactionId, transactionTags.tagId] })
+  );
+  return { assigned: input.transactionIds.length };
+}
+
+/** Unlink a Tag from Transactions. Pairs that were not linked are ignored. */
+export async function removeTag(db: PnlDb, input: TagLinkInput): Promise<{ removed: number }> {
+  await batchChunked(db, input.transactionIds, { paramsPerRow: 1, fixedParams: 1 }, (chunk) =>
+    db
+      .delete(transactionTags)
+      .where(and(eq(transactionTags.tagId, input.tagId), inArray(transactionTags.transactionId, chunk)))
+  );
+  return { removed: input.transactionIds.length };
+}
+
+/** The report for one Tag. Throws NotFoundError for an unknown id. */
+export async function getTagReport(db: PnlDb, tagId: string): Promise<TagReport> {
+  return buildTagReport(db, await getTag(db, tagId));
+}
+
+async function getTag(db: PnlDb, id: string): Promise<Tag> {
+  const [tag] = await db.select().from(tags).where(eq(tags.id, id)).limit(1);
+  if (!tag) throw new NotFoundError(`Tag ${id} not found`);
+  return tag;
 }

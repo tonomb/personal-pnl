@@ -2,6 +2,7 @@ import { and, eq, gte, inArray, lte, sql, type SQL } from "drizzle-orm";
 
 import { accounts, categories, transactions } from "@pnl/types";
 
+import { monthOf, yearOf } from "./dialect";
 import { loadFxContext } from "./fx";
 
 import type { CategoryGroup, MerchantCell, RollupCell } from "@pnl/engine";
@@ -25,10 +26,10 @@ export type Rollup = {
  * data-quality counts without extra queries.
  */
 export async function fetchRollup(db: PnlDb, filter: RollupFilter): Promise<Rollup> {
-  const monthExpr = sql<string>`strftime('%Y-%m', ${transactions.date})`;
+  const monthExpr = monthOf(transactions.date);
   const where =
     "year" in filter
-      ? sql`strftime('%Y', ${transactions.date}) = ${String(filter.year)}`
+      ? eq(yearOf(transactions.date), String(filter.year))
       : "months" in filter
         ? inArray(monthExpr, filter.months)
         : and(gte(monthExpr, filter.startMonth), lte(monthExpr, filter.endMonth));
@@ -91,7 +92,7 @@ export async function fetchMerchantCells(
   const merchantExpr = opts.normalizeMerchant
     ? sql<string>`UPPER(TRIM(${transactions.description}))`
     : sql<string>`${transactions.description}`;
-  const monthExpr = sql<string>`strftime('%Y-%m', ${transactions.date})`;
+  const monthExpr = monthOf(transactions.date);
 
   const rows = await db
     .select({

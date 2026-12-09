@@ -21,6 +21,17 @@ import type {
 } from "@pnl/types";
 import type { PnlDb } from "./client";
 
+/** No Tag name contains the searched text. Carries every Tag name so callers can suggest one. */
+export class TagNotMatchedError extends NotFoundError {
+  readonly availableTags: string[];
+
+  constructor(name: string, availableTags: string[]) {
+    super(`No tag matches "${name}"`);
+    this.name = "TagNotMatchedError";
+    this.availableTags = availableTags;
+  }
+}
+
 /**
  * All tags for the given transactions, keyed by transaction id.
  */
@@ -57,7 +68,7 @@ export async function tagsByTransactionId(db: PnlDb, txIds: string[]): Promise<M
  * follow the direction-from-category rule (ADR-0002); the transaction list
  * stays in each row's original currency.
  */
-export async function buildTagReport(db: PnlDb, tag: Tag): Promise<TagReport> {
+async function buildTagReport(db: PnlDb, tag: Tag): Promise<TagReport> {
   const rows = await db
     .select({
       id: transactions.id,
@@ -126,7 +137,7 @@ export async function listTagNames(db: PnlDb): Promise<string[]> {
   return rows.map((r) => r.name);
 }
 
-export async function findTagByName(db: PnlDb, name: string): Promise<Tag | null> {
+async function findTagByName(db: PnlDb, name: string): Promise<Tag | null> {
   const [tag] = await db
     .select()
     .from(tags)
@@ -136,10 +147,14 @@ export async function findTagByName(db: PnlDb, name: string): Promise<Tag | null
   return tag ?? null;
 }
 
-export async function getTagReportByName(db: PnlDb, name: string): Promise<TagReportByNameResult | null> {
+/**
+ * The report for the shortest Tag whose name contains `name` (case-insensitive),
+ * plus every Tag name. Throws TagNotMatchedError, carrying those names, on a miss.
+ */
+export async function getTagReportByName(db: PnlDb, name: string): Promise<TagReportByNameResult> {
   const availableTags = await listTagNames(db);
   const tag = await findTagByName(db, name);
-  if (!tag) return null;
+  if (!tag) throw new TagNotMatchedError(name, availableTags);
 
   const report = await buildTagReport(db, tag);
   return { report, availableTags };

@@ -1,4 +1,5 @@
 import { env } from "cloudflare:test";
+import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -1927,5 +1928,56 @@ describe("multi-currency P&L conversion", () => {
     expect(result.variable.total).toBe(2000);
     expect(result.income.total).toBe(2000);
     expect(result.net).toBe(0);
+  });
+});
+
+// Every typed `@pnl/db` failure reaches clients as one tRPC code, mapped in the
+// procedure middleware rather than per procedure.
+describe("error mapping", () => {
+  it("maps a base-currency self-rate to BAD_REQUEST", async () => {
+    await expect(makeCaller().fxRates.upsert({ month: "2026-03", currency: "MXN", rate: 1 })).rejects.toMatchObject({
+      code: "BAD_REQUEST"
+    });
+  });
+
+  it("maps deleting an unknown FX rate to NOT_FOUND", async () => {
+    await expect(makeCaller().fxRates.delete({ id: 99999 })).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("maps a tag name that matches nothing to NOT_FOUND", async () => {
+    await expect(makeCaller().tags.getReportByName({ name: "nonexistent" })).rejects.toMatchObject({
+      code: "NOT_FOUND"
+    });
+  });
+
+  it("returns the report for a matching tag name", async () => {
+    await makeDb().insert(tags).values({ id: "tag-ny", name: "NY Trip", color: "#3B82F6" });
+    const report = await makeCaller().tags.getReportByName({ name: "ny" });
+    expect(report.tag.name).toBe("NY Trip");
+  });
+
+  it("maps a missing FX rate to PRECONDITION_FAILED and lists the missing pairs", async () => {
+    const db = makeDb();
+    await db.update(accounts).set({ currency: "USD" }).where(eq(accounts.id, TEST_ACCOUNT_ID));
+    const [salary] = await db.insert(categories).values({ name: "Salary", groupType: "INCOME" }).returning();
+    await db
+      .insert(transactions)
+      .values(
+        makePnlTx({ id: "fx-1", date: "2026-03-10", amountCents: cents(100), type: "CREDIT", categoryId: salary!.id })
+      );
+
+    const response = await fetchRequestHandler({
+      endpoint: "/trpc",
+      req: new Request(
+        "http://localhost/trpc/pnl.getMonth?input=" + encodeURIComponent(JSON.stringify({ month: "2026-03" }))
+      ),
+      router: appRouter,
+      createContext: () => ({ db })
+    });
+
+    expect(response.status).toBe(412);
+    const body = (await response.json()) as { error: { data: { code: string; missingFxRates: unknown } } };
+    expect(body.error.data.code).toBe("PRECONDITION_FAILED");
+    expect(body.error.data.missingFxRates).toEqual([{ month: "2026-03", currency: "USD" }]);
   });
 });

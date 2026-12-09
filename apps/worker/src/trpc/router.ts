@@ -5,7 +5,6 @@ import { z } from "zod";
 import {
   addCardBenefit,
   assignTag,
-  buildTagReport,
   categorizeTransactions,
   computeKpiSummary,
   computeMonthlyPnl,
@@ -19,13 +18,14 @@ import {
   deleteCategory,
   deleteFxRate,
   deleteTag,
-  findTagByName,
   FxRateMissingError,
   getColumnMapping,
   getSettings,
   getTagReport,
+  getTagReportByName,
   groupedTransactions,
   ingestUpload,
+  InvalidInputError,
   listAccounts,
   listCardBenefits,
   listCategories,
@@ -90,32 +90,24 @@ const t = initTRPC.context<TRPCContext>().create({
 
 export const router = t.router;
 
-// `@pnl/db` reports failures as typed errors; map the type to a tRPC code here
-// so procedures never inspect messages or driver errors.
+// `@pnl/db` reports failures as typed errors (subclasses included); map the type
+// to a tRPC code here so procedures never inspect messages or driver errors.
+const CODE_BY_ERROR: ReadonlyArray<readonly [new (...args: never[]) => Error, TRPCError["code"]]> = [
+  [NotFoundError, "NOT_FOUND"],
+  [ConflictError, "CONFLICT"],
+  [InvalidInputError, "BAD_REQUEST"],
+  [FxRateMissingError, "PRECONDITION_FAILED"]
+];
+
 export const publicProcedure = t.procedure.use(async ({ next }) => {
   const result = await next();
   if (!result.ok) {
     const cause = result.error.cause;
-    if (cause instanceof NotFoundError) {
-      throw new TRPCError({ code: "NOT_FOUND", message: cause.message, cause });
-    }
-    if (cause instanceof ConflictError) {
-      throw new TRPCError({ code: "CONFLICT", message: cause.message, cause });
-    }
+    const mapped = CODE_BY_ERROR.find(([type]) => cause instanceof type);
+    if (mapped && cause) throw new TRPCError({ code: mapped[1], message: cause.message, cause });
   }
   return result;
 });
-
-async function withFxErrorMapped<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (err) {
-    if (err instanceof FxRateMissingError) {
-      throw new TRPCError({ code: "PRECONDITION_FAILED", message: err.message, cause: err });
-    }
-    throw err;
-  }
-}
 
 export const appRouter = router({
   health: router({
@@ -133,19 +125,9 @@ export const appRouter = router({
   fxRates: router({
     list: publicProcedure.query(({ ctx }) => listFxRates(ctx.db)),
 
-    upsert: publicProcedure.input(upsertFxRateInputSchema).mutation(async ({ input, ctx }) => {
-      try {
-        return await upsertFxRate(ctx.db, input);
-      } catch (err) {
-        throw new TRPCError({ code: "BAD_REQUEST", message: err instanceof Error ? err.message : String(err) });
-      }
-    }),
+    upsert: publicProcedure.input(upsertFxRateInputSchema).mutation(({ input, ctx }) => upsertFxRate(ctx.db, input)),
 
-    delete: publicProcedure.input(deleteFxRateInputSchema).mutation(async ({ input, ctx }) => {
-      const deleted = await deleteFxRate(ctx.db, input.id);
-      if (!deleted) throw new TRPCError({ code: "NOT_FOUND", message: `FX rate ${input.id} not found` });
-      return deleted;
-    })
+    delete: publicProcedure.input(deleteFxRateInputSchema).mutation(({ input, ctx }) => deleteFxRate(ctx.db, input.id))
   }),
 
   accounts: router({
@@ -213,15 +195,11 @@ export const appRouter = router({
 
     getReport: publicProcedure
       .input(tagGetReportInputSchema)
-      .query(({ input, ctx }) => withFxErrorMapped(() => getTagReport(ctx.db, input.tagId))),
+      .query(({ input, ctx }) => getTagReport(ctx.db, input.tagId)),
 
-    getReportByName: publicProcedure.input(tagGetReportByNameInputSchema).query(async ({ input, ctx }) => {
-      const tag = await findTagByName(ctx.db, input.name);
-      if (!tag) {
-        throw new TRPCError({ code: "NOT_FOUND", message: `No tag matches "${input.name}"` });
-      }
-      return withFxErrorMapped(() => buildTagReport(ctx.db, tag));
-    })
+    getReportByName: publicProcedure
+      .input(tagGetReportByNameInputSchema)
+      .query(async ({ input, ctx }) => (await getTagReportByName(ctx.db, input.name)).report)
   }),
 
   transactions: router({
@@ -232,7 +210,7 @@ export const appRouter = router({
     grouped: publicProcedure
       .input(transactionGroupedInputSchema)
       .query(({ input, ctx }): Promise<GroupedTransactionsResult> => {
-        return withFxErrorMapped(() => groupedTransactions(ctx.db, input));
+        return groupedTransactions(ctx.db, input);
       }),
 
     categorize: publicProcedure.input(categorizeInputSchema).mutation(async ({ input, ctx }) => {
@@ -312,15 +290,15 @@ export const appRouter = router({
 
   pnl: router({
     getReport: publicProcedure.input(pnlGetReportInputSchema).query(({ input, ctx }) => {
-      return withFxErrorMapped(() => computePnlReport(ctx.db, input.year));
+      return computePnlReport(ctx.db, input.year);
     }),
 
     getKpis: publicProcedure.input(pnlGetKpisInputSchema).query(({ input, ctx }): Promise<KpiSummary> => {
-      return withFxErrorMapped(() => computeKpiSummary(ctx.db, input.month));
+      return computeKpiSummary(ctx.db, input.month);
     }),
 
     getMonth: publicProcedure.input(pnlGetMonthInputSchema).query(async ({ input, ctx }) => {
-      const { pnl } = await withFxErrorMapped(() => computeMonthlyPnl(ctx.db, input.month));
+      const { pnl } = await computeMonthlyPnl(ctx.db, input.month);
       return pnl;
     })
   })

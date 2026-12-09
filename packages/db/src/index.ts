@@ -1,6 +1,6 @@
 export { openPnlDb } from "./client";
 export type { PnlDb } from "./client";
-export { ConflictError, NotFoundError } from "./errors";
+export { ConflictError, InvalidInputError, NotFoundError } from "./errors";
 export { FxRateMissingError, loadFxContext } from "./fx";
 export type { FxContext } from "./fx";
 export { fetchMerchantCells, fetchRollup } from "./rollup";
@@ -20,12 +20,11 @@ export {
 export type { TransactionListQuery } from "./transactions";
 export {
   assignTag,
-  buildTagReport,
   createTag,
   deleteTag,
-  findTagByName,
   getTagReport,
   getTagReportByName,
+  TagNotMatchedError,
   listTagNames,
   listTags,
   removeTag

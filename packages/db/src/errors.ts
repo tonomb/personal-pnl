@@ -16,6 +16,14 @@ export class ConflictError extends Error {
   }
 }
 
+/** The input passed schema validation but no row could ever satisfy it. */
+export class InvalidInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidInputError";
+  }
+}
+
 /**
  * True when a write failed on a UNIQUE constraint over `table.column`. Internal:
  * the only place that knows how the driver phrases it (D1 wraps the SQLite

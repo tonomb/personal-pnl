@@ -1,4 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { ZodRawShapeCompat } from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker";
 import { McpAgent } from "agents/mcp";
 import { z } from "zod";
@@ -8,6 +10,7 @@ import {
   computeMonthlyPnl,
   countCategories,
   computePnlReport,
+  ConflictError,
   FxRateMissingError,
   getBudgetVariance,
   getCashflowTrend,
@@ -17,11 +20,13 @@ import {
   getSpendingByCategory,
   getTagReportByName,
   getTopMerchants,
+  InvalidInputError,
   listFxRates,
-  listTagNames,
   listTransactions,
+  NotFoundError,
   openPnlDb,
   searchTransactions,
+  TagNotMatchedError,
   updateSettings,
   upsertFxRate
 } from "@pnl/db";
@@ -46,24 +51,31 @@ function jsonText(value: unknown) {
 
 type ToolResult = ReturnType<typeof jsonText> & { isError?: boolean };
 
-// Money aggregates hard-error when an FX rate is missing (ADR-0003). Surface
-// the exact pairs so the user can fix them with set_fx_rate in one message.
-async function withFxError(fn: () => Promise<ToolResult>): Promise<ToolResult> {
-  try {
-    return await fn();
-  } catch (err) {
-    if (err instanceof FxRateMissingError) {
-      return {
-        ...jsonText({
-          error: err.message,
-          missing_fx_rates: err.missing,
-          hint: "Add the missing monthly rates with the set_fx_rate tool, then retry."
-        }),
-        isError: true
-      };
-    }
-    throw err;
+// `@pnl/db` reports failures as typed errors; turn each into a tool error the
+// model can act on. Anything else is a bug and propagates to the SDK.
+function toToolError(err: unknown): ToolResult {
+  if (err instanceof FxRateMissingError) {
+    // Missing rates hard-error (ADR-0003); list the exact pairs so the user can fix them in one message.
+    return toolError({
+      error: err.message,
+      missing_fx_rates: err.missing,
+      hint: "Add the missing monthly rates with the set_fx_rate tool, then retry."
+    });
   }
+  if (err instanceof TagNotMatchedError) {
+    return toolError({
+      error: `${err.message}. Use one of the available tags or a partial name.`,
+      available_tags: err.availableTags
+    });
+  }
+  if (err instanceof NotFoundError || err instanceof ConflictError || err instanceof InvalidInputError) {
+    return toolError({ error: err.message });
+  }
+  throw err;
+}
+
+function toolError(value: unknown): ToolResult {
+  return { ...jsonText(value), isError: true };
 }
 
 const MONTH_NAMES = [
@@ -109,8 +121,25 @@ export class PnLMcp extends McpAgent<Env> {
     return openPnlDb(this.env.DB);
   }
 
+  /** Register a tool whose typed `@pnl/db` failures come back as tool errors (see toToolError). */
+  private tool<InputArgs extends ZodRawShapeCompat | undefined = undefined>(
+    name: string,
+    config: { description: string; inputSchema?: InputArgs },
+    handler: ToolCallback<InputArgs>
+  ) {
+    const run = handler as (...args: unknown[]) => Promise<ToolResult>;
+    const guarded = async (...args: unknown[]) => {
+      try {
+        return await run(...args);
+      } catch (err) {
+        return toToolError(err);
+      }
+    };
+    return this.server.registerTool(name, config, guarded as ToolCallback<InputArgs>);
+  }
+
   async init() {
-    this.server.registerTool(
+    this.tool(
       "ping",
       {
         description: "Liveness probe: confirms the MCP worker can reach its D1 binding and read the shared schema."
@@ -124,7 +153,7 @@ export class PnLMcp extends McpAgent<Env> {
       }
     );
 
-    this.server.registerTool(
+    this.tool(
       "get_pnl_report",
       {
         description:
@@ -134,18 +163,17 @@ export class PnLMcp extends McpAgent<Env> {
           "months side by side.",
         inputSchema: { year: z.number().int().min(2000).max(2100) }
       },
-      async ({ year }) =>
-        withFxError(async () => {
-          const db = this.db();
-          const report = await computePnlReport(db, year);
-          return jsonText({
-            ...report,
-            warning: uncategorizedWarning(report.uncategorizedCount, String(year))
-          });
-        })
+      async ({ year }) => {
+        const db = this.db();
+        const report = await computePnlReport(db, year);
+        return jsonText({
+          ...report,
+          warning: uncategorizedWarning(report.uncategorizedCount, String(year))
+        });
+      }
     );
 
-    this.server.registerTool(
+    this.tool(
       "get_monthly_pnl",
       {
         description:
@@ -154,19 +182,18 @@ export class PnLMcp extends McpAgent<Env> {
           "'how did I do in March 2025?'. Month must be formatted as YYYY-MM.",
         inputSchema: { month: monthFilterSchema }
       },
-      async ({ month }) =>
-        withFxError(async () => {
-          const db = this.db();
-          const { pnl, uncategorizedCount } = await computeMonthlyPnl(db, month);
-          return jsonText({
-            ...pnl,
-            uncategorizedCount,
-            warning: uncategorizedWarning(uncategorizedCount, month)
-          });
-        })
+      async ({ month }) => {
+        const db = this.db();
+        const { pnl, uncategorizedCount } = await computeMonthlyPnl(db, month);
+        return jsonText({
+          ...pnl,
+          uncategorizedCount,
+          warning: uncategorizedWarning(uncategorizedCount, month)
+        });
+      }
     );
 
-    this.server.registerTool(
+    this.tool(
       "get_savings_rate",
       {
         description:
@@ -186,31 +213,29 @@ export class PnLMcp extends McpAgent<Env> {
             isError: true
           };
         }
-        return withFxError(async () => {
-          const db = this.db();
-          if (month) {
-            const { pnl, uncategorizedCount } = await computeMonthlyPnl(db, month);
-            return jsonText({
-              scope: "month" as const,
-              period: month,
-              savingsRate: pnl.savingsRate,
-              benchmark: getSavingsRateBenchmark(pnl.savingsRate),
-              warning: uncategorizedWarning(uncategorizedCount, month)
-            });
-          }
-          const report = await computePnlReport(db, year as number);
+        const db = this.db();
+        if (month) {
+          const { pnl, uncategorizedCount } = await computeMonthlyPnl(db, month);
           return jsonText({
-            scope: "year" as const,
-            period: String(year),
-            savingsRate: report.avgMonthlySavingsRate,
-            benchmark: getSavingsRateBenchmark(report.avgMonthlySavingsRate),
-            warning: uncategorizedWarning(report.uncategorizedCount, String(year))
+            scope: "month" as const,
+            period: month,
+            savingsRate: pnl.savingsRate,
+            benchmark: getSavingsRateBenchmark(pnl.savingsRate),
+            warning: uncategorizedWarning(uncategorizedCount, month)
           });
+        }
+        const report = await computePnlReport(db, year as number);
+        return jsonText({
+          scope: "year" as const,
+          period: String(year),
+          savingsRate: report.avgMonthlySavingsRate,
+          benchmark: getSavingsRateBenchmark(report.avgMonthlySavingsRate),
+          warning: uncategorizedWarning(report.uncategorizedCount, String(year))
         });
       }
     );
 
-    this.server.registerTool(
+    this.tool(
       "get_ytd_summary",
       {
         description:
@@ -218,24 +243,23 @@ export class PnLMcp extends McpAgent<Env> {
           "(income − expenses), and the average monthly savings rate with a HEALTHY/WATCH/DANGER benchmark label. " +
           "No input required. Use this for quick 'how am I doing this year so far?' questions."
       },
-      async () =>
-        withFxError(async () => {
-          const db = this.db();
-          const year = new Date().getUTCFullYear();
-          const report = await computePnlReport(db, year);
-          return jsonText({
-            year,
-            ytdIncome: report.ytdIncome,
-            ytdExpenses: report.ytdExpenses,
-            ytdNet: report.ytdNet,
-            avgMonthlySavingsRate: report.avgMonthlySavingsRate,
-            savingsBenchmark: getSavingsRateBenchmark(report.avgMonthlySavingsRate),
-            warning: uncategorizedWarning(report.uncategorizedCount, String(year))
-          });
-        })
+      async () => {
+        const db = this.db();
+        const year = new Date().getUTCFullYear();
+        const report = await computePnlReport(db, year);
+        return jsonText({
+          year,
+          ytdIncome: report.ytdIncome,
+          ytdExpenses: report.ytdExpenses,
+          ytdNet: report.ytdNet,
+          avgMonthlySavingsRate: report.avgMonthlySavingsRate,
+          savingsBenchmark: getSavingsRateBenchmark(report.avgMonthlySavingsRate),
+          warning: uncategorizedWarning(report.uncategorizedCount, String(year))
+        });
+      }
     );
 
-    this.server.registerTool(
+    this.tool(
       "get_transactions",
       {
         description:
@@ -252,7 +276,7 @@ export class PnLMcp extends McpAgent<Env> {
       }
     );
 
-    this.server.registerTool(
+    this.tool(
       "get_spending_by_category",
       {
         description:
@@ -262,15 +286,14 @@ export class PnLMcp extends McpAgent<Env> {
           "category). Use this when the user asks 'where did my money go in <month>?'. Month must be YYYY-MM.",
         inputSchema: mcpSpendingByCategoryInputSchema.shape
       },
-      async ({ month }) =>
-        withFxError(async () => {
-          const db = this.db();
-          const result = await getSpendingByCategory(db, month);
-          return jsonText(result);
-        })
+      async ({ month }) => {
+        const db = this.db();
+        const result = await getSpendingByCategory(db, month);
+        return jsonText(result);
+      }
     );
 
-    this.server.registerTool(
+    this.tool(
       "get_top_merchants",
       {
         description:
@@ -280,15 +303,14 @@ export class PnLMcp extends McpAgent<Env> {
           "questions.",
         inputSchema: mcpTopMerchantsInputSchema.shape
       },
-      async (input) =>
-        withFxError(async () => {
-          const db = this.db();
-          const result = await getTopMerchants(db, input);
-          return jsonText(result);
-        })
+      async (input) => {
+        const db = this.db();
+        const result = await getTopMerchants(db, input);
+        return jsonText(result);
+      }
     );
 
-    this.server.registerTool(
+    this.tool(
       "search_transactions",
       {
         description:
@@ -304,7 +326,7 @@ export class PnLMcp extends McpAgent<Env> {
       }
     );
 
-    this.server.registerTool(
+    this.tool(
       "get_financial_health_snapshot",
       {
         description:
@@ -316,15 +338,14 @@ export class PnLMcp extends McpAgent<Env> {
           "stitching together multiple queries. Includes a `data_quality` block; warn the user when " +
           "`warning: true` because totals may be incomplete."
       },
-      async () =>
-        withFxError(async () => {
-          const db = this.db();
-          const snapshot = await getFinancialHealthSnapshot(db);
-          return jsonText(snapshot);
-        })
+      async () => {
+        const db = this.db();
+        const snapshot = await getFinancialHealthSnapshot(db);
+        return jsonText(snapshot);
+      }
     );
 
-    this.server.registerTool(
+    this.tool(
       "get_budget_variance",
       {
         description:
@@ -337,15 +358,14 @@ export class PnLMcp extends McpAgent<Env> {
           "Includes a `data_quality` block covering the trailing 3 months plus the requested month.",
         inputSchema: mcpBudgetVarianceInputSchema.shape
       },
-      async ({ month }) =>
-        withFxError(async () => {
-          const db = this.db();
-          const result = await getBudgetVariance(db, month);
-          return jsonText(result);
-        })
+      async ({ month }) => {
+        const db = this.db();
+        const result = await getBudgetVariance(db, month);
+        return jsonText(result);
+      }
     );
 
-    this.server.registerTool(
+    this.tool(
       "get_cashflow_trend",
       {
         description:
@@ -357,15 +377,14 @@ export class PnLMcp extends McpAgent<Env> {
           "the requested window.",
         inputSchema: mcpCashflowTrendInputSchema.shape
       },
-      async ({ months }) =>
-        withFxError(async () => {
-          const db = this.db();
-          const result = await getCashflowTrend(db, months);
-          return jsonText(result);
-        })
+      async ({ months }) => {
+        const db = this.db();
+        const result = await getCashflowTrend(db, months);
+        return jsonText(result);
+      }
     );
 
-    this.server.registerTool(
+    this.tool(
       "get_category_list",
       {
         description:
@@ -382,7 +401,7 @@ export class PnLMcp extends McpAgent<Env> {
       }
     );
 
-    this.server.registerTool(
+    this.tool(
       "analyzeCardOptimization",
       {
         description:
@@ -395,15 +414,14 @@ export class PnLMcp extends McpAgent<Env> {
           "currency independently — DO NOT add cashback dollars and points together. Read-only.",
         inputSchema: mcpAnalyzeCardOptimizationInputSchema.shape
       },
-      async ({ startMonth, endMonth }) =>
-        withFxError(async () => {
-          const db = this.db();
-          const result = await analyzeCardOptimization(db, startMonth, endMonth);
-          return jsonText(result);
-        })
+      async ({ startMonth, endMonth }) => {
+        const db = this.db();
+        const result = await analyzeCardOptimization(db, startMonth, endMonth);
+        return jsonText(result);
+      }
     );
 
-    this.server.registerTool(
+    this.tool(
       "get_tag_report",
       {
         description:
@@ -411,38 +429,28 @@ export class PnLMcp extends McpAgent<Env> {
           "about the cost of trips, projects, or events. Supports partial and case-insensitive name matching.",
         inputSchema: { tag_name: z.string().trim().min(1) }
       },
-      async ({ tag_name }) =>
-        withFxError(async () => {
-          const db = this.db();
-          const result = await getTagReportByName(db, tag_name);
-
-          if (!result) {
-            const availableTags = await listTagNames(db);
-            return jsonText({
-              error: `No tag matches "${tag_name}". Use one of the available tags or a partial name.`,
-              available_tags: availableTags
-            });
-          }
-
-          const { report, availableTags } = result;
-          return jsonText({
-            matched_tag: report.tag.name,
-            date_range: formatDateRange(report.dateRange),
-            total_spend: report.totalSpend,
-            total_income: report.totalIncome,
-            net: report.net,
-            by_category: report.byCategory.map((c) => ({
-              name: c.categoryName,
-              group: c.groupType,
-              total: c.total
-            })),
-            transaction_count: report.transactions.length,
-            available_tags: availableTags
-          });
-        })
+      async ({ tag_name }) => {
+        const db = this.db();
+        const result = await getTagReportByName(db, tag_name);
+        const { report, availableTags } = result;
+        return jsonText({
+          matched_tag: report.tag.name,
+          date_range: formatDateRange(report.dateRange),
+          total_spend: report.totalSpend,
+          total_income: report.totalIncome,
+          net: report.net,
+          by_category: report.byCategory.map((c) => ({
+            name: c.categoryName,
+            group: c.groupType,
+            total: c.total
+          })),
+          transaction_count: report.transactions.length,
+          available_tags: availableTags
+        });
+      }
     );
 
-    this.server.registerTool(
+    this.tool(
       "get_base_currency",
       {
         description:
@@ -455,7 +463,7 @@ export class PnLMcp extends McpAgent<Env> {
       }
     );
 
-    this.server.registerTool(
+    this.tool(
       "set_base_currency",
       {
         description:
@@ -469,7 +477,7 @@ export class PnLMcp extends McpAgent<Env> {
       }
     );
 
-    this.server.registerTool(
+    this.tool(
       "list_fx_rates",
       {
         description:
@@ -482,7 +490,7 @@ export class PnLMcp extends McpAgent<Env> {
       }
     );
 
-    this.server.registerTool(
+    this.tool(
       "set_fx_rate",
       {
         description:
@@ -497,12 +505,7 @@ export class PnLMcp extends McpAgent<Env> {
         }
       },
       async ({ month, currency, rate }) => {
-        const db = this.db();
-        try {
-          return jsonText(await upsertFxRate(db, { month, currency, rate }));
-        } catch (err) {
-          return { ...jsonText({ error: err instanceof Error ? err.message : String(err) }), isError: true };
-        }
+        return jsonText(await upsertFxRate(this.db(), { month, currency, rate }));
       }
     );
   }

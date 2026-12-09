@@ -12,7 +12,8 @@ import {
   listTags,
   NotFoundError,
   openPnlDb,
-  removeTag
+  removeTag,
+  TagNotMatchedError
 } from "@pnl/db";
 import { accounts, cardBenefits, categories, fxRates, settings, tags, transactionTags, transactions } from "@pnl/types";
 
@@ -62,24 +63,17 @@ describe("listTagNames", () => {
 });
 
 describe("getTagReportByName", () => {
-  it("returns null when no tag matches", async () => {
-    const db = makeDb();
-    await db.insert(tags).values({ id: "t-1", name: "Travel", color: "#3B82F6" });
-
-    const result = await getTagReportByName(db, "nonexistent");
-    expect(result).toBeNull();
-  });
-
-  it("always includes availableTags even when no match", async () => {
+  it("throws TagNotMatchedError carrying every tag name when nothing matches", async () => {
     const db = makeDb();
     await db.insert(tags).values([
       { id: "t-1", name: "Travel", color: "#3B82F6" },
       { id: "t-2", name: "Food", color: "#10B981" }
     ]);
 
-    const result = await getTagReportByName(db, "nonexistent");
-    expect(result).toBeNull();
-    // caller uses listTagNames separately when result is null — available_tags always returned
+    const err = await getTagReportByName(db, "nonexistent").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TagNotMatchedError);
+    expect(err).toBeInstanceOf(NotFoundError);
+    expect((err as TagNotMatchedError).availableTags).toEqual(["Food", "Travel"]);
   });
 
   it("matches exact tag name and returns a report", async () => {
@@ -99,11 +93,10 @@ describe("getTagReportByName", () => {
 
     const result = await getTagReportByName(db, "NY Trip");
 
-    expect(result).not.toBeNull();
-    expect(result!.report.tag.name).toBe("NY Trip");
-    expect(result!.report.totalSpend).toBe(50);
-    expect(result!.report.net).toBe(-50);
-    expect(result!.availableTags).toContain("NY Trip");
+    expect(result.report.tag.name).toBe("NY Trip");
+    expect(result.report.totalSpend).toBe(50);
+    expect(result.report.net).toBe(-50);
+    expect(result.availableTags).toContain("NY Trip");
   });
 
   it("matches case-insensitively", async () => {
@@ -112,8 +105,7 @@ describe("getTagReportByName", () => {
 
     const result = await getTagReportByName(db, "ny trip");
 
-    expect(result).not.toBeNull();
-    expect(result!.report.tag.name).toBe("NY Trip");
+    expect(result.report.tag.name).toBe("NY Trip");
   });
 
   it("matches a partial substring of the tag name", async () => {
@@ -122,8 +114,7 @@ describe("getTagReportByName", () => {
 
     const result = await getTagReportByName(db, "york");
 
-    expect(result).not.toBeNull();
-    expect(result!.report.tag.name).toBe("New York 2026");
+    expect(result.report.tag.name).toBe("New York 2026");
   });
 
   it("prefers the shortest matching tag when multiple tags match", async () => {
@@ -136,7 +127,7 @@ describe("getTagReportByName", () => {
 
     const result = await getTagReportByName(db, "food");
 
-    expect(result!.report.tag.name).toBe("Food");
+    expect(result.report.tag.name).toBe("Food");
   });
 
   it("includes date range spanning the tagged transactions", async () => {
@@ -170,7 +161,7 @@ describe("getTagReportByName", () => {
 
     const result = await getTagReportByName(db, "Trip");
 
-    expect(result!.report.dateRange).toEqual({ from: "2024-03-03", to: "2024-03-09" });
+    expect(result.report.dateRange).toEqual({ from: "2024-03-03", to: "2024-03-09" });
   });
 
   it("returns byCategory breakdown grouped by category", async () => {
@@ -205,10 +196,10 @@ describe("getTagReportByName", () => {
 
     const result = await getTagReportByName(db, "Trip");
 
-    const cats = result!.report.byCategory.map((c) => c.categoryName);
+    const cats = result.report.byCategory.map((c) => c.categoryName);
     expect(cats).toContain("Food");
     expect(cats).toContain("Rent");
-    expect(result!.report.totalSpend).toBe(250);
+    expect(result.report.totalSpend).toBe(250);
   });
 });
 

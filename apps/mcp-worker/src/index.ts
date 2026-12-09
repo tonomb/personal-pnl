@@ -1,12 +1,12 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker";
 import { McpAgent } from "agents/mcp";
-import { drizzle } from "drizzle-orm/d1";
 import { z } from "zod";
 
 import {
   analyzeCardOptimization,
   computeMonthlyPnl,
+  countCategories,
   computePnlReport,
   FxRateMissingError,
   getBudgetVariance,
@@ -20,12 +20,12 @@ import {
   listFxRates,
   listTagNames,
   listTransactions,
+  openPnlDb,
   searchTransactions,
   updateSettings,
   upsertFxRate
 } from "@pnl/db";
 import { getSavingsRateBenchmark } from "@pnl/engine";
-import * as schema from "@pnl/types";
 import {
   currencyCodeSchema,
   mcpAnalyzeCardOptimizationInputSchema,
@@ -106,7 +106,7 @@ export class PnLMcp extends McpAgent<Env> {
   server = new McpServer({ name: "pnl-mcp-worker", version: "0.1.0" }, { jsonSchemaValidator: validator });
 
   private db() {
-    return drizzle(this.env.DB, { schema });
+    return openPnlDb(this.env.DB);
   }
 
   async init() {
@@ -117,7 +117,7 @@ export class PnLMcp extends McpAgent<Env> {
       },
       async () => {
         const db = this.db();
-        const count = await db.$count(schema.categories);
+        const count = await countCategories(db);
         return {
           content: [{ type: "text", text: `pong (categories=${count})` }]
         };

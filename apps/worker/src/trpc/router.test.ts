@@ -1,9 +1,9 @@
 import { env } from "cloudflare:test";
-import { drizzle } from "drizzle-orm/d1";
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import * as schema from "@pnl/types";
+import { openPnlDb } from "@pnl/db";
+
 import {
   accounts,
   cardBenefits,
@@ -24,7 +24,7 @@ import {
 import { appRouter } from "./router";
 
 function makeDb() {
-  return drizzle(env.DB, { schema });
+  return openPnlDb(env.DB);
 }
 
 function makeCaller() {

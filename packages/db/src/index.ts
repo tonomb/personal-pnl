@@ -1,5 +1,7 @@
 export { batchChunked, chunks } from "./batch";
+export { openPnlDb } from "./client";
 export type { PnlDb } from "./client";
+export { ConflictError, NotFoundError } from "./errors";
 export { FxRateMissingError, loadFxContext } from "./fx";
 export type { FxContext } from "./fx";
 export { fetchMerchantCells, fetchRollup } from "./rollup";
@@ -21,6 +23,7 @@ export { getSettings, updateSettings } from "./settings";
 export {
   CategoryNameTakenError,
   CategoryNotFoundError,
+  countCategories,
   createCategory,
   deleteCategory,
   listCategories,

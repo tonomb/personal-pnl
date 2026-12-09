@@ -1,5 +1,4 @@
 import { env } from "cloudflare:test";
-import { drizzle } from "drizzle-orm/d1";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -7,15 +6,15 @@ import {
   getBudgetVariance,
   getCashflowTrend,
   getCategoryList,
-  getFinancialHealthSnapshot
+  getFinancialHealthSnapshot,
+  openPnlDb
 } from "@pnl/db";
-import * as schema from "@pnl/types";
 import { accounts, cardBenefits, categories, columnMappings, fxRates, settings, transactions } from "@pnl/types";
 
 const TEST_ACCOUNT_ID = "test-account-00000000-0000-0000-0000";
 
 function makeDb() {
-  return drizzle(env.DB, { schema });
+  return openPnlDb(env.DB);
 }
 
 beforeEach(async () => {

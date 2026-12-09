@@ -5,8 +5,7 @@ import { z } from "zod";
 
 import {
   batchChunked,
-  CategoryNameTakenError,
-  CategoryNotFoundError,
+  ConflictError,
   createCategory,
   deleteCategory,
   listCategories,
@@ -23,6 +22,7 @@ import {
   insertTransactions,
   listTransactionsWithTags,
   listFxRates,
+  NotFoundError,
   updateSettings,
   upsertFxRate
 } from "@pnl/db";
@@ -80,7 +80,22 @@ const t = initTRPC.context<TRPCContext>().create({
 });
 
 export const router = t.router;
-export const publicProcedure = t.procedure;
+
+// `@pnl/db` reports failures as typed errors; map the type to a tRPC code here
+// so procedures never inspect messages or driver errors.
+export const publicProcedure = t.procedure.use(async ({ next }) => {
+  const result = await next();
+  if (!result.ok) {
+    const cause = result.error.cause;
+    if (cause instanceof NotFoundError) {
+      throw new TRPCError({ code: "NOT_FOUND", message: cause.message, cause });
+    }
+    if (cause instanceof ConflictError) {
+      throw new TRPCError({ code: "CONFLICT", message: cause.message, cause });
+    }
+  }
+  return result;
+});
 
 async function withFxErrorMapped<T>(fn: () => Promise<T>): Promise<T> {
   try {
@@ -88,20 +103,6 @@ async function withFxErrorMapped<T>(fn: () => Promise<T>): Promise<T> {
   } catch (err) {
     if (err instanceof FxRateMissingError) {
       throw new TRPCError({ code: "PRECONDITION_FAILED", message: err.message, cause: err });
-    }
-    throw err;
-  }
-}
-
-async function withCategoryErrors<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (err) {
-    if (err instanceof CategoryNotFoundError) {
-      throw new TRPCError({ code: "NOT_FOUND", message: err.message, cause: err });
-    }
-    if (err instanceof CategoryNameTakenError) {
-      throw new TRPCError({ code: "CONFLICT", message: err.message, cause: err });
     }
     throw err;
   }
@@ -242,15 +243,15 @@ export const appRouter = router({
 
     create: publicProcedure
       .input(createCategoryInputSchema)
-      .mutation(({ input, ctx }) => withCategoryErrors(() => createCategory(ctx.db, input))),
+      .mutation(({ input, ctx }) => createCategory(ctx.db, input)),
 
     update: publicProcedure
       .input(updateCategoryInputSchema)
-      .mutation(({ input, ctx }) => withCategoryErrors(() => updateCategory(ctx.db, input))),
+      .mutation(({ input, ctx }) => updateCategory(ctx.db, input)),
 
     delete: publicProcedure
       .input(deleteCategoryInputSchema)
-      .mutation(({ input, ctx }) => withCategoryErrors(() => deleteCategory(ctx.db, input.id)))
+      .mutation(({ input, ctx }) => deleteCategory(ctx.db, input.id))
   }),
 
   tags: router({

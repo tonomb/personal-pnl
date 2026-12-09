@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -41,6 +41,14 @@ vi.mock("@/lib/trpc", () => ({
   }
 }));
 
+// Excel parsing is stubbed: an ".xlsx" test file holds CSV text, and "converting" it
+// just decodes that text, so each workbook yields its own distinct rows.
+vi.mock("@/lib/xlsx", () => ({
+  getSheetNames: () => ["Sheet1"],
+  getSheetPreviewRows: () => [],
+  xlsxToCsvString: (buffer: ArrayBuffer) => new TextDecoder().decode(buffer)
+}));
+
 import { UploadPage } from "./UploadPage";
 
 import type { AccountWithBenefits } from "@pnl/types";
@@ -62,6 +70,23 @@ const ACCOUNTS: AccountWithBenefits[] = [
 
 const CSV = "Date,Desc,Amt\n2024-01-01,Coffee,-4.50\n";
 
+function makeXlsxFile(name: string, content = CSV) {
+  return new File([content], name, {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  });
+}
+
+function fileInput() {
+  return document.querySelector('input[type="file"]') as HTMLInputElement;
+}
+
+/** The status row for each dropped file, in drop order: "name" + badge text. */
+function fileRows() {
+  return within(screen.getByRole("list", { name: /file upload status/i }))
+    .queryAllByRole("listitem")
+    .map((li) => li.firstElementChild?.textContent ?? "");
+}
+
 function makeCsvFile(name = "bank.csv", content = CSV) {
   return new File([content], name, { type: "text/csv" });
 }
@@ -72,8 +97,7 @@ async function dropAndMap(
   file: File,
   positiveAmounts: "DEBIT" | "CREDIT" = "CREDIT"
 ) {
-  const input = document.querySelector('input[type="file"]') as HTMLInputElement;
-  await user.upload(input, [file]);
+  await user.upload(fileInput(), [file]);
 
   await screen.findByRole("combobox", { name: /^date$/i });
   await user.selectOptions(screen.getByRole("combobox", { name: /^date$/i }), "Date");
@@ -161,5 +185,74 @@ describe("UploadPage", () => {
     const input = mockMutateAsync.mock.calls[0]![0];
     expect(input.positiveAmountType).toBe("DEBIT");
     expect(input.transactions.map((t: { type: string }) => t.type)).toEqual(["DEBIT", "CREDIT"]);
+  });
+
+  describe("dropping several files at once", () => {
+    it("asks for each Excel file's import options in turn", async () => {
+      const user = userEvent.setup();
+      render(<UploadPage />);
+
+      await user.upload(fileInput(), [
+        makeXlsxFile("AMEX 2026-11.xlsx"),
+        makeXlsxFile("BBVA Credito 2026-11.xlsx"),
+        makeXlsxFile("BBVA Debito 2026-11.xlsx")
+      ]);
+
+      for (const name of ["AMEX 2026-11.xlsx", "BBVA Credito 2026-11.xlsx", "BBVA Debito 2026-11.xlsx"]) {
+        const picker = await screen.findByRole("group", { name: `Import options for ${name}` });
+        await user.click(within(picker).getByRole("button", { name: /confirm/i }));
+      }
+
+      await waitFor(() =>
+        expect(fileRows()).toEqual([
+          "AMEX 2026-11.xlsxNeeds mapping",
+          "BBVA Credito 2026-11.xlsxNeeds mapping",
+          "BBVA Debito 2026-11.xlsxNeeds mapping"
+        ])
+      );
+      expect(screen.queryByRole("group", { name: /import options/i })).not.toBeInTheDocument();
+    });
+
+    it("handles a mix of CSV and Excel files", async () => {
+      const user = userEvent.setup();
+      render(<UploadPage />);
+
+      await user.upload(fileInput(), [makeCsvFile("bank.csv"), makeXlsxFile("card.xlsx")]);
+
+      const picker = await screen.findByRole("group", { name: "Import options for card.xlsx" });
+      await user.click(within(picker).getByRole("button", { name: /confirm/i }));
+
+      await waitFor(() => expect(fileRows()).toEqual(["bank.csvNeeds mapping", "card.xlsxNeeds mapping"]));
+    });
+
+    it("tracks two files with the same name separately", async () => {
+      const user = userEvent.setup();
+      render(<UploadPage />);
+
+      await user.upload(fileInput(), [makeXlsxFile("statement.xlsx"), makeXlsxFile("statement.xlsx")]);
+
+      for (let i = 0; i < 2; i++) {
+        const picker = await screen.findByRole("group", { name: "Import options for statement.xlsx" });
+        await user.click(within(picker).getByRole("button", { name: /confirm/i }));
+      }
+
+      await waitFor(() => expect(fileRows()).toEqual(["statement.xlsxNeeds mapping", "statement.xlsxNeeds mapping"]));
+    });
+
+    it("cancelling one file's import options leaves the others alone", async () => {
+      const user = userEvent.setup();
+      render(<UploadPage />);
+
+      await user.upload(fileInput(), [makeXlsxFile("a.xlsx"), makeXlsxFile("b.xlsx"), makeXlsxFile("c.xlsx")]);
+
+      const first = await screen.findByRole("group", { name: "Import options for a.xlsx" });
+      await user.click(within(first).getByRole("button", { name: /confirm/i }));
+      const second = await screen.findByRole("group", { name: "Import options for b.xlsx" });
+      await user.click(within(second).getByRole("button", { name: /cancel/i }));
+      const third = await screen.findByRole("group", { name: "Import options for c.xlsx" });
+      await user.click(within(third).getByRole("button", { name: /confirm/i }));
+
+      await waitFor(() => expect(fileRows()).toEqual(["a.xlsxNeeds mapping", "c.xlsxNeeds mapping"]));
+    });
   });
 });

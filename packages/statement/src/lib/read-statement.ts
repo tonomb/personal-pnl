@@ -14,7 +14,7 @@ export interface ReadStatementInput {
    * The resolved Sign Convention: the Type a positive amount gets. Required when
    * `mapping.kind` is `"amount"`; ignored for Debit/Credit Statements.
    */
-  signConvention?: TransactionType | null;
+  signConvention?: TransactionType;
   account: Pick<Account, "id">;
 }
 
@@ -103,7 +103,7 @@ export function readStatement(input: ReadStatementInput): ReadStatementResult {
 
 function amountReader(
   mapping: ColumnMapping,
-  signConvention: TransactionType | null | undefined
+  signConvention: TransactionType | undefined
 ): (row: StatementRow) => AmountResult {
   if (mapping.kind === "debit-credit") {
     return (row) => {
@@ -120,17 +120,17 @@ function amountReader(
     throw new Error("A single-Amount Statement needs a Sign Convention to decide each Transaction's Type");
   }
   const opposite: TransactionType = signConvention === "CREDIT" ? "DEBIT" : "CREDIT";
-  return (row) => {
-    const signed = parseAmountCents(row[mapping.amount] ?? "");
-    if (!signed) return { reason: "invalid-amount" }; // null (blank/unreadable) or zero
-    return { amountCents: Math.abs(signed), type: signed < 0 ? opposite : signConvention };
-  };
+  return (row) => magnitude(row[mapping.amount], signConvention, opposite);
 }
 
-function magnitude(cell: string | undefined, type: TransactionType): AmountResult {
+/**
+ * A cell's amount as a positive magnitude with its Type: `type`, or
+ * `typeIfNegative` when the cell is negative.
+ */
+function magnitude(cell: string | undefined, type: TransactionType, typeIfNegative = type): AmountResult {
   const signed = parseAmountCents(cell ?? "");
-  if (!signed) return { reason: "invalid-amount" };
-  return { amountCents: Math.abs(signed), type };
+  if (!signed) return { reason: "invalid-amount" }; // null (blank/unreadable) or zero
+  return { amountCents: Math.abs(signed), type: signed < 0 ? typeIfNegative : type };
 }
 
 function isBlank(cell: string | undefined): boolean {

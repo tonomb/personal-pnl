@@ -2,7 +2,7 @@
 /** @type {import("syncpack").RcFile} */
 const config = {
   indent: "\t",
-  lintFormatting: false, // handled by prettier
+  lintFormatting: false, // handled by oxfmt
   versionGroups: [
     {
       label: "local packages",
@@ -10,6 +10,13 @@ const config = {
       dependencies: ["$LOCAL"],
       dependencyTypes: ["!local"], // Exclude the local package itself
       pinVersion: "workspace:*"
+    },
+    {
+      // packages/tools needs the TS JS API, which TypeScript 7 doesn't ship.
+      label: "typescript 6 API alias",
+      packages: ["@repo/tools"],
+      dependencies: ["typescript"],
+      isIgnored: true
     }
   ],
   semverGroups: [

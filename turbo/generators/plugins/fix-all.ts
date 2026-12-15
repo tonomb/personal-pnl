@@ -1,7 +1,6 @@
 import { $ } from "zx";
 
 import { catchError, onProcSuccess } from "../helpers/proc";
-import { slugifyText } from "../helpers/slugify";
 
 import type { PlopTypes } from "@turbo/gen";
 import type { Answers } from "../answers";
@@ -14,7 +13,7 @@ export function fixAll(answers: Answers, _config: any, _plop: PlopTypes.NodePlop
       cwd: answers.turbo.paths.root,
       nothrow: true,
       quiet: true
-    })`FIX_ESLINT=1 pnpm -F ${slugifyText(answers.name)} check:lint && pnpm runx fix --deps --format --workers-types`
+    })`pnpm runx fix --root --deps --lint --format --workers-types`
       .then(onProcSuccess("pnpm fix", resolve, reject))
       .catch(catchError(reject));
   });

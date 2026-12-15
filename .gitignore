@@ -11,7 +11,6 @@ node_modules
 .pnp
 .pnp.js
 
-.eslintcache
 
 # Local env files
 .env

@@ -1,20 +1,31 @@
+# Git hooks. Only pre-commit runs, and it must stay under ~3s.
+# Tests don't run here: they run in CI, and on demand (`pnpm test`) during TDD.
+# CI (`bun runx ci check`) still runs every check across the whole repo.
 pre-commit:
   parallel: true
-  commands:
-    oxlint:
-      glob: "**/*.{ts,tsx,js,jsx}"
-      exclude:
+  jobs:
+    - name: lint
+      glob: "*.{ts,tsx,js,jsx,mjs,cjs}"
+      exclude: &generated
         - "**/worker-configuration.d.ts"
         - "apps/web/src/routeTree.gen.ts"
-      run: pnpm exec oxlint --fix {staged_files}
-    oxformat:
-      glob: "**/*.{ts,tsx,js,jsx}"
-      exclude:
-        - "**/worker-configuration.d.ts"
-        - "apps/web/src/routeTree.gen.ts"
-      run: pnpm exec oxfmt --check {staged_files}
+      run: pnpm exec oxlint --fix --deny-warnings {staged_files}
+      stage_fixed: true
 
-pre-push:
-  commands:
-    ci:
-      run: bun runx ci check
+    - name: format
+      exclude: *generated
+      run: pnpm exec oxfmt --write --no-error-on-unmatched-pattern {staged_files}
+      stage_fixed: true
+
+    # Whole repo: TypeScript 7's native tsc checks every package in ~1.5s.
+    - name: types
+      glob: ["*.{ts,tsx}", "*tsconfig*.json", "*package.json"]
+      run: pnpm check:types
+
+    - name: boundaries
+      glob: ["*.{ts,tsx}", "*package.json"]
+      run: pnpm exec depcruise packages apps
+
+    - name: deps
+      glob: "*package.json"
+      run: pnpm exec syncpack lint

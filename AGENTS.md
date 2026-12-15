@@ -25,7 +25,7 @@ Cloudflare Workers monorepo using **pnpm workspaces** + **Turborepo** + **Hono**
 - `packages/` — Shared code:
   - `@repo/hono-helpers` — Hono middleware and utilities (error handling, logging, request data)
   - `@repo/tools` — Dev scripts; worker `package.json` scripts delegate here for consistency
-  - `@repo/eslint-config`, `@repo/typescript-config` — Shared configs
+  - `@repo/typescript-config` — Shared TS config (linting is Oxlint via root `.oxlintrc.json`, formatting is oxfmt via `.oxfmtrc.json`)
   - `@repo/workspace-dependencies` — Pinned dependency versions via syncpack
 - `turbo/` — `turbo gen` templates (`fetch-worker`, `fetch-worker-vite`)
 

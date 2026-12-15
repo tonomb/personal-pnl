@@ -45,7 +45,7 @@
       "outputLogs": "new-only"
     },
     "check": {
-      "dependsOn": ["check:types", "check:workers-types", "check:lint", "topo"],
+      "dependsOn": ["check:types", "check:workers-types", "topo"],
       "outputLogs": "new-only"
     },
     "//#test:ci": {
@@ -68,7 +68,7 @@
         "//#check:boundaries",
         "check:types",
         "check:workers-types",
-        "//#check:lint:all",
+        "//#check:lint",
         "//#test:ci",
         "test:ci",
         "topo"
@@ -86,19 +86,12 @@
       "dependsOn": ["build", "topo"],
       "outputLogs": "new-only"
     },
-    "check:lint": {
-      "dependsOn": ["build", "topo"],
-      "outputLogs": "new-only",
-      "env": ["FIX_ESLINT"]
-    },
     "check:workers-types": {
       "dependsOn": ["build", "topo"],
       "outputLogs": "new-only"
     },
-    "//#check:lint:all": {
-      "outputLogs": "new-only",
-      "outputs": ["node_modules/.cache/.eslintcache"],
-      "env": ["FIX_ESLINT"]
+    "//#check:lint": {
+      "outputLogs": "new-only"
     },
     "//#check:format": {
       "dependsOn": [],

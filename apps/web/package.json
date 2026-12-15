@@ -6,7 +6,6 @@
   "type": "module",
   "scripts": {
     "build": "run-vite-build",
-    "check:lint": "run-eslint",
     "check:types": "run-tsc",
     "deploy": "run-wrangler-deploy",
     "dev": "run-vite-dev",
@@ -39,7 +38,6 @@
     "xlsx": "0.18.5"
   },
   "devDependencies": {
-    "@repo/eslint-config": "workspace:*",
     "@repo/tools": "workspace:*",
     "@repo/typescript-config": "workspace:*",
     "@tailwindcss/vite": "4.2.2",

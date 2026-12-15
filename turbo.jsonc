@@ -65,6 +65,7 @@
       "dependsOn": [
         "//#check:format",
         "//#check:deps",
+        "//#check:boundaries",
         "check:types",
         "check:workers-types",
         "//#check:lint:all",
@@ -75,6 +76,10 @@
       "outputLogs": "new-only"
     },
     "//#check:deps": {
+      "outputLogs": "new-only"
+    },
+    // Deep-module boundaries + package layering (.dependency-cruiser.cjs, packages/README.md)
+    "//#check:boundaries": {
       "outputLogs": "new-only"
     },
     "check:types": {

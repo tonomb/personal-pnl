@@ -17,6 +17,7 @@
   "dependencies": {
     "@pnl/engine": "workspace:*",
     "@pnl/money": "workspace:*",
+    "@pnl/statement": "workspace:*",
     "@pnl/types": "workspace:*",
     "drizzle-orm": "0.44.2"
   },

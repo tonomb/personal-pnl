@@ -2,20 +2,22 @@ import { and, count, eq, max, ne, sql } from "drizzle-orm";
 
 import { categories, transactions } from "@pnl/types";
 
+import { ConflictError, NotFoundError } from "./errors";
+
 import type { CategoriesByGroup, Category, CreateCategoryInput, UpdateCategoryInput } from "@pnl/types";
 import type { PnlDb } from "./client";
 
 /** Gap left between consecutive sortOrder values so a category can be slotted in later. */
 const SORT_ORDER_STEP = 10;
 
-export class CategoryNotFoundError extends Error {
+export class CategoryNotFoundError extends NotFoundError {
   constructor(readonly categoryId: number) {
     super(`Category ${categoryId} not found`);
     this.name = "CategoryNotFoundError";
   }
 }
 
-export class CategoryNameTakenError extends Error {
+export class CategoryNameTakenError extends ConflictError {
   constructor(readonly categoryName: string) {
     super(`Category name "${categoryName}" already exists`);
     this.name = "CategoryNameTakenError";
@@ -31,6 +33,10 @@ export async function listCategories(db: PnlDb): Promise<CategoriesByGroup> {
     VARIABLE: rows.filter((c) => c.groupType === "VARIABLE"),
     IGNORED: rows.filter((c) => c.groupType === "IGNORED")
   };
+}
+
+export async function countCategories(db: PnlDb): Promise<number> {
+  return db.$count(categories);
 }
 
 /**

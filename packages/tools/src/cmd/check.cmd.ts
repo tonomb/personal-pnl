@@ -11,6 +11,7 @@ export const checkCmd = new Command("check")
   .option("-d, --deps", "Check for dependency issues with Syncpack")
   .option("-l, --lint", "Check for eslint issues")
   .option("-t, --types", "Check for TypeScript issues")
+  .option("-b, --boundaries", "Check package boundaries and layering with dependency-cruiser")
   .option(
     "-f, --format",
     "Check for formatting issues with oxfmt. Also checks shell scripts if shfmt and rg (ripgrep) are available"
@@ -18,17 +19,18 @@ export const checkCmd = new Command("check")
 
   .option("--continue", "Use --continue when executing turbo commands", false)
 
-  .action(async ({ root, deps, lint, types, format, continue: useContinue }) => {
+  .action(async ({ root, deps, lint, types, boundaries, format, continue: useContinue }) => {
     const repoRoot = getRepoRoot();
     if (root) {
       cd(repoRoot);
     }
 
     // Run all if none are selected
-    if (!deps && !lint && !types && !format) {
+    if (!deps && !lint && !types && !boundaries && !format) {
       deps = true;
       lint = true;
       types = true;
+      boundaries = true;
       format = true;
     }
 
@@ -50,6 +52,7 @@ export const checkCmd = new Command("check")
       // eslint can be run from anywhere and it'll automatically only lint the current dir and children
       lint: ["run-eslint"],
       types: ["turbo", turboFlags, "check:types"].flat(),
+      boundaries: ["depcruise", "packages", "apps"],
       format: ["oxfmt", "--check", "."],
       formatShell: ["runx", "shfmt", "check", "--skip-if-unavailable"]
     } as const satisfies { [key: string]: string[] };
@@ -100,6 +103,18 @@ export const checkCmd = new Command("check")
         checks.types.join(" "),
         getAndCheckOutcome({ exitCode }),
         runFromRoot ? "Root" : `cwd (${cwdName})`
+      ] satisfies TableRow);
+    }
+
+    if (boundaries) {
+      const exitCode = await $({
+        cwd: repoRoot // Must be run from root
+      })`${checks.boundaries}`.exitCode;
+      table.push([
+        "boundaries",
+        checks.boundaries.join(" "),
+        getAndCheckOutcome({ exitCode }),
+        "Root"
       ] satisfies TableRow);
     }
 

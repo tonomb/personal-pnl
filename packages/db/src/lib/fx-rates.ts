@@ -2,6 +2,7 @@ import { desc, eq } from "drizzle-orm";
 
 import { fxRates } from "@pnl/types";
 
+import { InvalidInputError, NotFoundError } from "./errors";
 import { getSettings } from "./settings";
 
 import type { FxRate } from "@pnl/types";
@@ -28,7 +29,7 @@ export async function upsertFxRate(
 ): Promise<FxRate> {
   const { baseCurrency } = await getSettings(db);
   if (input.currency === baseCurrency) {
-    throw new Error(`Cannot set a rate from the base currency (${baseCurrency}) to itself`);
+    throw new InvalidInputError(`Cannot set a rate from the base currency (${baseCurrency}) to itself`);
   }
   const [row] = await db
     .insert(fxRates)
@@ -41,7 +42,9 @@ export async function upsertFxRate(
   return row!;
 }
 
-export async function deleteFxRate(db: PnlDb, id: number): Promise<{ deletedId: number } | null> {
+/** Throws NotFoundError for an unknown id. */
+export async function deleteFxRate(db: PnlDb, id: number): Promise<{ deletedId: number }> {
   const [deleted] = await db.delete(fxRates).where(eq(fxRates.id, id)).returning({ id: fxRates.id });
-  return deleted ? { deletedId: deleted.id } : null;
+  if (!deleted) throw new NotFoundError(`FX rate ${id} not found`);
+  return { deletedId: deleted.id };
 }

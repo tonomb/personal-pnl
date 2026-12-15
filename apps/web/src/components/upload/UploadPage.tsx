@@ -1,19 +1,19 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import Papa from "papaparse";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ColumnMapper, type MappingState } from "@/components/upload/ColumnMapper";
+import { ColumnMapper } from "@/components/upload/ColumnMapper";
 import { DropZone } from "@/components/upload/DropZone";
 import { RawPreviewPanel } from "@/components/upload/RawPreviewPanel";
 import { SheetSelector } from "@/components/upload/SheetSelector";
-import { generateFingerprint, generateTransactionId, normalizeDate, parseAmount, parseDebitCredit } from "@/lib/csv";
 import { getSheetNames, getSheetPreviewRows, xlsxToCsvString } from "@/lib/xlsx";
 import { trpc } from "@/lib/trpc";
 
-import type { NewColumnMapping, TransactionType, TransactionUpload } from "@pnl/types";
+import type { RejectedRow, RejectionReason, StatementRow } from "@pnl/statement";
+import type { ColumnMapping, TransactionType } from "@pnl/types";
 
 // ---------------------------------------------------------------------------
 // File status discriminated union
@@ -24,20 +24,35 @@ type FileStatus =
   | {
       phase: "mapping";
       headers: string[];
-      rawRows: Array<Record<string, string>>;
-      fingerprint: string;
-      suggestedMapping?: MappingState;
+      rawRows: StatementRow[];
+      suggestedMapping?: ColumnMapping;
     }
   | {
       phase: "ready";
-      transactions: TransactionUpload[];
-      mapping: NewColumnMapping;
+      headers: string[];
+      rows: StatementRow[];
+      mapping: ColumnMapping;
       accountId: string;
-      positiveAmountType?: TransactionType;
+      signConvention?: TransactionType;
     }
   | { phase: "uploading" }
-  | { phase: "done"; inserted: number; duplicates: number }
+  | { phase: "done"; inserted: number; duplicates: number; rejected: RejectedRow[] }
   | { phase: "error"; message: string };
+
+/** One dropped file. `fileMap` keys these by a per-file ID, since two banks can both export "statement.xlsx". */
+interface FileEntry {
+  name: string;
+  status: FileStatus;
+}
+
+/** A workbook waiting for the user to pick its sheet and header row. */
+interface PendingWorkbook {
+  id: string;
+  file: File;
+  sheetNames: string[];
+  buffer: ArrayBuffer;
+  getPreviewRows: (sheetName: string) => string[][];
+}
 
 const BADGE_LABELS: Record<FileStatus["phase"], string> = {
   parsing: "Parsing…",
@@ -61,74 +76,39 @@ const BADGE_VARIANTS: Record<FileStatus["phase"], "default" | "secondary" | "des
 // Helpers
 // ---------------------------------------------------------------------------
 
-function buildTransactions(
-  rawRows: Array<Record<string, string>>,
-  mapping: MappingState,
-  sourceFile: string,
-  accountId: string,
-  positiveAmountType?: TransactionType
-): { transactions: TransactionUpload[]; badDateRows: string[] } {
-  const occurrences = new Map<string, number>();
-  const result: TransactionUpload[] = [];
-  const badDateRows: string[] = [];
-
-  for (const row of rawRows) {
-    const rawDate = (row[mapping.dateCol!] ?? "").trim();
-    const description = (row[mapping.descriptionCol!] ?? "").trim();
-    if (!rawDate || !description) continue;
-
-    const date = normalizeDate(rawDate);
-    if (!date) {
-      badDateRows.push(rawDate);
-      continue;
-    }
-
-    let amount: number;
-    let type: "DEBIT" | "CREDIT";
-
-    if (mapping.useDebitCredit) {
-      const parsed = parseDebitCredit(row[mapping.debitCol!] ?? "", row[mapping.creditCol!] ?? "");
-      if (!parsed) continue;
-      amount = parsed.amount;
-      type = parsed.type;
-    } else {
-      const parsed = parseAmount(row[mapping.amountCol!] ?? "0", positiveAmountType);
-      amount = parsed.amount;
-      type = parsed.type;
-    }
-
-    // Identical rows within one file are separate transactions, not duplicates —
-    // number them so each gets its own ID instead of being dropped.
-    const baseId = generateTransactionId(date, description, amount);
-    const occurrence = (occurrences.get(baseId) ?? 0) + 1;
-    occurrences.set(baseId, occurrence);
-    const id = generateTransactionId(date, description, amount, occurrence);
-
-    result.push({
-      id,
-      date,
-      description,
-      amount,
-      type,
-      accountId,
-      sourceFile,
-      rawRow: JSON.stringify(row),
-      createdAt: new Date().toISOString()
-    });
-  }
-
-  return { transactions: result, badDateRows };
+/**
+ * The rows exactly as the upload sends them: one text cell per header. Drops
+ * anything the parser adds beyond the headers and fills cells missing from
+ * short lines, so every row is a plain header → text record.
+ */
+function toStatementRows(rawRows: StatementRow[], headers: string[]): StatementRow[] {
+  return rawRows.map((row) => Object.fromEntries(headers.map((h) => [h, row[h] ?? ""])));
 }
 
-function toDbMapping(mapping: MappingState, fingerprint: string): NewColumnMapping {
-  return {
-    fileFingerprint: fingerprint,
-    dateCol: mapping.dateCol!,
-    descriptionCol: mapping.descriptionCol!,
-    amountCol: mapping.amountCol ?? null,
-    debitCol: mapping.debitCol ?? null,
-    creditCol: mapping.creditCol ?? null
-  };
+const REJECTION_LABELS: Record<RejectionReason, string> = {
+  "invalid-date": "invalid date",
+  "missing-description": "missing description",
+  "invalid-amount": "invalid amount",
+  "ambiguous-amount": "both Debit and Credit filled"
+};
+
+function RejectedRows({ fileName, rejected }: { fileName: string; rejected: RejectedRow[] }) {
+  if (rejected.length === 0) return null;
+  return (
+    <div className="space-y-1 text-xs">
+      <p className="text-destructive">
+        {rejected.length} {rejected.length === 1 ? "row" : "rows"} not imported (row 1 is the first row under the
+        header):
+      </p>
+      <ul aria-label={`Rejected rows in ${fileName}`} className="text-muted-foreground list-inside list-disc">
+        {rejected.map(({ row, reason }) => (
+          <li key={row}>
+            Row {row}: {REJECTION_LABELS[reason]}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -136,13 +116,11 @@ function toDbMapping(mapping: MappingState, fingerprint: string): NewColumnMappi
 // ---------------------------------------------------------------------------
 
 export function UploadPage() {
-  const [fileMap, setFileMap] = useState<Map<string, FileStatus>>(new Map());
-  const [sheetPicker, setSheetPicker] = useState<{
-    file: File;
-    sheetNames: string[];
-    buffer: ArrayBuffer;
-    getPreviewRows: (sheetName: string) => string[][];
-  } | null>(null);
+  const [fileMap, setFileMap] = useState<Map<string, FileEntry>>(new Map());
+  // Workbooks are configured one at a time; the head of the queue gets the picker.
+  const [workbookQueue, setWorkbookQueue] = useState<PendingWorkbook[]>([]);
+  const currentWorkbook = workbookQueue[0] ?? null;
+  const nextFileId = useRef(0);
   const [lastUsedAccountId, setLastUsedAccountId] = useState<string | null>(null);
   const uploadMutation = trpc.transactions.upload.useMutation();
   const utils = trpc.useUtils();
@@ -156,43 +134,40 @@ export function UploadPage() {
     positiveAmountType: a.positiveAmountType ?? pendingSignConventions.get(a.id) ?? null
   }));
 
-  function updateFile(name: string, status: FileStatus | undefined) {
+  function addFile(id: string, name: string) {
+    setFileMap((prev) => new Map(prev).set(id, { name, status: { phase: "parsing" } }));
+  }
+
+  function updateFile(id: string, status: FileStatus | undefined) {
     setFileMap((prev) => {
+      const entry = prev.get(id);
+      if (!entry) return prev;
       const next = new Map(prev);
       if (status === undefined) {
-        next.delete(name);
+        next.delete(id);
       } else {
-        next.set(name, status);
+        next.set(id, { ...entry, status });
       }
       return next;
     });
   }
 
-  async function applyParsedRows(file: File, data: Array<Record<string, string>>, headers: string[]) {
-    const fingerprint = generateFingerprint(headers);
-
-    let existing = null;
-    try {
-      existing = await utils.transactions.getMapping.fetch({ fingerprint }, { staleTime: 0 });
-    } catch {
-      // worker not reachable — treat as unknown fingerprint
-    }
-
-    const suggestedMapping: MappingState | undefined = existing
-      ? {
-          dateCol: existing.dateCol,
-          descriptionCol: existing.descriptionCol,
-          amountCol: existing.amountCol ?? undefined,
-          debitCol: existing.debitCol ?? undefined,
-          creditCol: existing.creditCol ?? undefined,
-          useDebitCredit: Boolean(existing.debitCol && existing.creditCol)
-        }
-      : undefined;
-
-    updateFile(file.name, { phase: "mapping", headers, rawRows: data, fingerprint, suggestedMapping });
+  function dequeueWorkbook(id: string) {
+    setWorkbookQueue((prev) => prev.filter((w) => w.id !== id));
   }
 
-  async function parseCsvAndContinue(csvStringOrFile: string | File, file: File) {
+  async function applyParsedRows(id: string, data: Array<Record<string, string>>, headers: string[]) {
+    let suggestedMapping: ColumnMapping | undefined;
+    try {
+      suggestedMapping = (await utils.transactions.getMapping.fetch({ headers }, { staleTime: 0 })) ?? undefined;
+    } catch {
+      // worker not reachable — treat the layout as new
+    }
+
+    updateFile(id, { phase: "mapping", headers, rawRows: data, suggestedMapping });
+  }
+
+  async function parseCsvAndContinue(id: string, csvStringOrFile: string | File, file: File) {
     let parsed: { data: Array<Record<string, string>>; headers: string[] };
     try {
       parsed = await new Promise((resolve, reject) => {
@@ -205,15 +180,16 @@ export function UploadPage() {
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to parse";
-      updateFile(file.name, { phase: "error", message });
+      updateFile(id, { phase: "error", message });
       toast.error(`"${file.name}": ${message}`);
       return;
     }
-    await applyParsedRows(file, parsed.data, parsed.headers);
+    await applyParsedRows(id, parsed.data, parsed.headers);
   }
 
   async function processFile(file: File) {
-    updateFile(file.name, { phase: "parsing" });
+    const id = `file-${nextFileId.current++}`;
+    addFile(id, file.name);
 
     const ext = file.name.split(".").pop()?.toLowerCase();
 
@@ -223,7 +199,7 @@ export function UploadPage() {
         buffer = await file.arrayBuffer();
       } catch (err) {
         const message = err instanceof Error ? err.message : "Could not read file";
-        updateFile(file.name, { phase: "error", message });
+        updateFile(id, { phase: "error", message });
         toast.error(`"${file.name}": ${message}`);
         return;
       }
@@ -233,47 +209,52 @@ export function UploadPage() {
         sheetNames = getSheetNames(buffer);
       } catch {
         const message = "Could not read Excel file. It may be malformed or password-protected.";
-        updateFile(file.name, { phase: "error", message });
+        updateFile(id, { phase: "error", message });
         toast.error(`"${file.name}": ${message}`);
         return;
       }
 
       if (sheetNames.length === 0) {
         const message = "The Excel file contains no sheets.";
-        updateFile(file.name, { phase: "error", message });
+        updateFile(id, { phase: "error", message });
         toast.error(`"${file.name}": ${message}`);
         return;
       }
 
-      // Always show SheetSelector so the user can set the header row
-      setSheetPicker({
-        file,
-        sheetNames,
-        buffer,
-        getPreviewRows: (sheetName) => getSheetPreviewRows(buffer, sheetName)
-      });
+      // Always ask for options so the user can set the header row. Queue rather
+      // than replace, so dropping several workbooks asks about each in turn.
+      setWorkbookQueue((prev) => [
+        ...prev,
+        {
+          id,
+          file,
+          sheetNames,
+          buffer,
+          getPreviewRows: (sheetName) => getSheetPreviewRows(buffer, sheetName)
+        }
+      ]);
       return;
     } else {
-      await parseCsvAndContinue(file, file);
+      await parseCsvAndContinue(id, file, file);
     }
   }
 
   async function handleSheetSelect(sheetName: string, headerRow: number) {
-    if (!sheetPicker) return;
-    const { file, buffer } = sheetPicker;
-    setSheetPicker(null);
+    if (!currentWorkbook) return;
+    const { id, file, buffer } = currentWorkbook;
+    dequeueWorkbook(id);
 
     let csvString: string;
     try {
       csvString = xlsxToCsvString(buffer, sheetName, headerRow);
     } catch {
       const message = "Could not read Excel file. It may be malformed or password-protected.";
-      updateFile(file.name, { phase: "error", message });
+      updateFile(id, { phase: "error", message });
       toast.error(`"${file.name}": ${message}`);
       return;
     }
 
-    await parseCsvAndContinue(csvString, file);
+    await parseCsvAndContinue(id, csvString, file);
   }
 
   async function handleFiles(dropped: File[]) {
@@ -283,67 +264,68 @@ export function UploadPage() {
   }
 
   function handleMappingConfirm(
-    fileName: string,
-    mapping: MappingState,
+    id: string,
+    mapping: ColumnMapping,
     accountId: string,
-    positiveAmountType?: TransactionType
+    signConvention?: TransactionType
   ) {
-    const status = fileMap.get(fileName);
-    if (status?.phase !== "mapping") return;
+    const entry = fileMap.get(id);
+    if (entry?.status.phase !== "mapping") return;
+    const { status } = entry;
 
-    const { transactions: txs, badDateRows } = buildTransactions(
-      status.rawRows,
+    updateFile(id, {
+      phase: "ready",
+      headers: status.headers,
+      rows: toStatementRows(status.rawRows, status.headers),
       mapping,
-      fileName,
       accountId,
-      positiveAmountType
-    );
-    const dbMapping = toDbMapping(mapping, status.fingerprint);
-    updateFile(fileName, { phase: "ready", transactions: txs, mapping: dbMapping, accountId, positiveAmountType });
-    if (positiveAmountType) {
-      setPendingSignConventions((prev) => new Map(prev).set(accountId, positiveAmountType));
+      signConvention
+    });
+    if (signConvention) {
+      setPendingSignConventions((prev) => new Map(prev).set(accountId, signConvention));
     }
     setLastUsedAccountId(accountId);
-    if (badDateRows.length > 0) {
-      toast.warning(
-        `${badDateRows.length} row(s) skipped — unrecognized date format: ${badDateRows.slice(0, 3).join(", ")}${badDateRows.length > 3 ? "…" : ""}`
-      );
-    }
   }
 
   async function handleUploadAll() {
     let uploaded = 0;
     let failed = 0;
+    let rejectedRows = 0;
 
-    for (const [fileName, status] of fileMap.entries()) {
+    for (const [id, { name: fileName, status }] of fileMap.entries()) {
       if (status.phase !== "ready") continue;
-      updateFile(fileName, { phase: "uploading" });
+      updateFile(id, { phase: "uploading" });
       try {
         const result = await uploadMutation.mutateAsync({
-          transactions: status.transactions,
-          sourceFile: fileName,
-          mapping: status.mapping,
           accountId: status.accountId,
-          positiveAmountType: status.positiveAmountType
+          fileName,
+          headers: status.headers,
+          rows: status.rows,
+          mapping: status.mapping,
+          signConvention: status.signConvention
         });
-        updateFile(fileName, {
+        updateFile(id, {
           phase: "done",
           inserted: result.inserted,
-          duplicates: result.duplicates
+          duplicates: result.duplicates,
+          rejected: result.rejected
         });
         uploaded++;
-        toast(`"${fileName}": inserted ${result.inserted}, skipped ${result.duplicates} duplicates`);
+        rejectedRows += result.rejected.length;
+        toast(
+          `"${fileName}": inserted ${result.inserted}, skipped ${result.duplicates} duplicates, rejected ${result.rejected.length}`
+        );
       } catch (err) {
         const message = err instanceof Error ? err.message : "Upload failed";
-        updateFile(fileName, { phase: "error", message });
+        updateFile(id, { phase: "error", message });
         toast.error(`"${fileName}": ${message}`);
         failed++;
       }
     }
 
     // Categorizing is the next step, so go there as soon as every file landed.
-    // A failure keeps us here — the error only shows on this page.
-    if (uploaded === 0 || failed > 0) return;
+    // A failure or a rejected row keeps us here: they only show on this page.
+    if (uploaded === 0 || failed > 0 || rejectedRows > 0) return;
 
     // The transaction list has a 30s staleTime; without this the page we are
     // about to open could render a cached list that predates the upload.
@@ -353,7 +335,7 @@ export function UploadPage() {
     await navigate({ to: "/categorize" });
   }
 
-  const hasReady = [...fileMap.values()].some((s) => s.phase === "ready");
+  const hasReady = [...fileMap.values()].some((e) => e.status.phase === "ready");
 
   return (
     <main className="mx-auto max-w-3xl space-y-6 p-8">
@@ -374,32 +356,36 @@ export function UploadPage() {
 
       <DropZone onFiles={handleFiles} />
 
-      {sheetPicker && (
+      {currentWorkbook && (
         <SheetSelector
-          sheetNames={sheetPicker.sheetNames}
-          getPreviewRows={sheetPicker.getPreviewRows}
+          key={currentWorkbook.id}
+          fileName={currentWorkbook.file.name}
+          sheetNames={currentWorkbook.sheetNames}
+          getPreviewRows={currentWorkbook.getPreviewRows}
           onSelect={handleSheetSelect}
           onCancel={() => {
-            updateFile(sheetPicker.file.name, undefined);
-            setSheetPicker(null);
+            updateFile(currentWorkbook.id, undefined);
+            dequeueWorkbook(currentWorkbook.id);
           }}
         />
       )}
 
       {fileMap.size > 0 && (
         <ul className="space-y-4" aria-live="polite" aria-label="File upload status">
-          {[...fileMap.entries()].map(([name, status]) => (
-            <li key={name} className="space-y-2">
+          {[...fileMap.entries()].map(([id, { name, status }]) => (
+            <li key={id} className="space-y-2">
               <div className="flex items-center gap-2">
                 <span className="font-mono text-sm">{name}</span>
                 <Badge variant={BADGE_VARIANTS[status.phase]}>{BADGE_LABELS[status.phase]}</Badge>
                 {status.phase === "done" && (
                   <span className="text-muted-foreground text-xs">
-                    {status.inserted} inserted · {status.duplicates} duplicates
+                    {`${status.inserted} inserted · ${status.duplicates} duplicates · ${status.rejected.length} rejected`}
                   </span>
                 )}
                 {status.phase === "error" && <span className="text-destructive text-xs">{status.message}</span>}
               </div>
+
+              {status.phase === "done" && <RejectedRows fileName={name} rejected={status.rejected} />}
 
               {status.phase === "mapping" && (
                 <>
@@ -411,10 +397,10 @@ export function UploadPage() {
                     accounts={allAccounts}
                     initialAccountId={lastUsedAccountId}
                     initialMapping={status.suggestedMapping}
-                    onConfirm={(mapping, accountId, positiveAmountType) =>
-                      handleMappingConfirm(name, mapping, accountId, positiveAmountType)
+                    onConfirm={(mapping, accountId, signConvention) =>
+                      handleMappingConfirm(id, mapping, accountId, signConvention)
                     }
-                    onCancel={() => updateFile(name, undefined)}
+                    onCancel={() => updateFile(id, undefined)}
                   />
                 </>
               )}

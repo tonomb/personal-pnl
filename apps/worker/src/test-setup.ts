@@ -4,6 +4,7 @@ import { beforeAll } from "vitest";
 declare module "cloudflare:test" {
   interface ProvidedEnv extends Env {
     TEST_MIGRATIONS: string;
+    MIGRATION_TEST_DB: D1Database;
   }
 }
 

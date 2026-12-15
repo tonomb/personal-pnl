@@ -21,6 +21,50 @@ const compat = new FlatCompat({
   baseDirectory: getDirname(import.meta.url)
 });
 
+const PNL_TABLES = [
+  "accounts",
+  "cardBenefits",
+  "categories",
+  "columnMappings",
+  "fxRates",
+  "settings",
+  "tags",
+  "transactions",
+  "transactionTags"
+];
+
+/**
+ * Apps reach the database only through `@pnl/db` (ADR-0004): no Drizzle
+ * imports (not even types) and no runtime table objects. Type imports from
+ * `@pnl/types` stay allowed. Tests are exempt so they can seed and inspect tables directly.
+ */
+export const appDbBoundaryConfig: Linter.Config = {
+  files: ["src/**/*.{ts,tsx}"],
+  ignores: ["**/*.test.{ts,tsx}", "**/test-setup.ts"],
+  rules: {
+    "no-restricted-imports": "off",
+    "@typescript-eslint/no-restricted-imports": [
+      "error",
+      {
+        paths: [
+          {
+            name: "@pnl/types",
+            importNames: PNL_TABLES,
+            allowTypeImports: true,
+            message: "Query tables through a @pnl/db function, not from an app."
+          }
+        ],
+        patterns: [
+          {
+            group: ["drizzle-orm", "drizzle-orm/*"],
+            message: "Database access belongs in @pnl/db; open the database with openPnlDb()."
+          }
+        ]
+      }
+    ]
+  }
+};
+
 export function getConfig(importMetaUrl: string): Array<Linter.Config<Linter.RulesRecord>> {
   return defineConfig([
     // Global ignores

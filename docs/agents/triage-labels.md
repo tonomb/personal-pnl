@@ -12,6 +12,4 @@ The skills speak in terms of five canonical triage roles. This file maps those r
 
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 
-Note: as of this setup, none of these five labels exist yet on the `LAG` team in Linear (existing labels are `infra`, `app`, `Front`, `Back`, `Feature`, `Improvement`, `Bug A/B/C`). Create them with `mcp__linear-server__create_issue_label` the first time `/triage` needs to apply one, rather than treating their absence as an error.
-
 Edit the right-hand column to match whatever vocabulary you actually use.

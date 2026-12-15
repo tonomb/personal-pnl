@@ -5,6 +5,8 @@ import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
 interface SheetSelectorProps {
+  /** Name of the workbook being configured, shown so the user knows which file this is for */
+  fileName: string;
   sheetNames: string[];
   /** Called with the chosen sheet name and 0-indexed header row */
   onSelect: (sheetName: string, headerRow: number) => void;
@@ -13,7 +15,7 @@ interface SheetSelectorProps {
   getPreviewRows?: (sheetName: string) => string[][];
 }
 
-export function SheetSelector({ sheetNames, onSelect, onCancel, getPreviewRows }: SheetSelectorProps) {
+export function SheetSelector({ fileName, sheetNames, onSelect, onCancel, getPreviewRows }: SheetSelectorProps) {
   const isMultiSheet = sheetNames.length > 1;
   const [selected, setSelected] = useState<string>(isMultiSheet ? "" : sheetNames[0]);
   const [inputValue, setInputValue] = useState<string>("1");
@@ -52,10 +54,15 @@ export function SheetSelector({ sheetNames, onSelect, onCancel, getPreviewRows }
   const headerRowNumber = isInputValid ? parseInt(inputValue, 10) : null;
 
   return (
-    <div className="space-y-4 rounded-xl border p-4">
-      <p className="text-sm font-medium">
-        {isMultiSheet ? "This workbook has multiple sheets. Select the one to import:" : "Configure import options:"}
-      </p>
+    <div role="group" aria-label={`Import options for ${fileName}`} className="space-y-4 rounded-xl border p-4">
+      <div className="space-y-1">
+        <p className="text-sm font-medium">
+          Import options for <span className="font-mono">{fileName}</span>
+        </p>
+        {isMultiSheet && (
+          <p className="text-muted-foreground text-sm">This workbook has multiple sheets. Select the one to import.</p>
+        )}
+      </div>
 
       {isMultiSheet && (
         <div className="flex flex-col gap-1">

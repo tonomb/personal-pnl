@@ -1,6 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import Papa from "papaparse";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -38,6 +38,21 @@ type FileStatus =
   | { phase: "uploading" }
   | { phase: "done"; inserted: number; duplicates: number; rejected: RejectedRow[] }
   | { phase: "error"; message: string };
+
+/** One dropped file. `fileMap` keys these by a per-file ID, since two banks can both export "statement.xlsx". */
+interface FileEntry {
+  name: string;
+  status: FileStatus;
+}
+
+/** A workbook waiting for the user to pick its sheet and header row. */
+interface PendingWorkbook {
+  id: string;
+  file: File;
+  sheetNames: string[];
+  buffer: ArrayBuffer;
+  getPreviewRows: (sheetName: string) => string[][];
+}
 
 const BADGE_LABELS: Record<FileStatus["phase"], string> = {
   parsing: "Parsing…",
@@ -101,13 +116,11 @@ function RejectedRows({ fileName, rejected }: { fileName: string; rejected: Reje
 // ---------------------------------------------------------------------------
 
 export function UploadPage() {
-  const [fileMap, setFileMap] = useState<Map<string, FileStatus>>(new Map());
-  const [sheetPicker, setSheetPicker] = useState<{
-    file: File;
-    sheetNames: string[];
-    buffer: ArrayBuffer;
-    getPreviewRows: (sheetName: string) => string[][];
-  } | null>(null);
+  const [fileMap, setFileMap] = useState<Map<string, FileEntry>>(new Map());
+  // Workbooks are configured one at a time; the head of the queue gets the picker.
+  const [workbookQueue, setWorkbookQueue] = useState<PendingWorkbook[]>([]);
+  const currentWorkbook = workbookQueue[0] ?? null;
+  const nextFileId = useRef(0);
   const [lastUsedAccountId, setLastUsedAccountId] = useState<string | null>(null);
   const uploadMutation = trpc.transactions.upload.useMutation();
   const utils = trpc.useUtils();
@@ -121,19 +134,29 @@ export function UploadPage() {
     positiveAmountType: a.positiveAmountType ?? pendingSignConventions.get(a.id) ?? null
   }));
 
-  function updateFile(name: string, status: FileStatus | undefined) {
+  function addFile(id: string, name: string) {
+    setFileMap((prev) => new Map(prev).set(id, { name, status: { phase: "parsing" } }));
+  }
+
+  function updateFile(id: string, status: FileStatus | undefined) {
     setFileMap((prev) => {
+      const entry = prev.get(id);
+      if (!entry) return prev;
       const next = new Map(prev);
       if (status === undefined) {
-        next.delete(name);
+        next.delete(id);
       } else {
-        next.set(name, status);
+        next.set(id, { ...entry, status });
       }
       return next;
     });
   }
 
-  async function applyParsedRows(file: File, data: Array<Record<string, string>>, headers: string[]) {
+  function dequeueWorkbook(id: string) {
+    setWorkbookQueue((prev) => prev.filter((w) => w.id !== id));
+  }
+
+  async function applyParsedRows(id: string, data: Array<Record<string, string>>, headers: string[]) {
     let suggestedMapping: ColumnMapping | undefined;
     try {
       suggestedMapping = (await utils.transactions.getMapping.fetch({ headers }, { staleTime: 0 })) ?? undefined;
@@ -141,10 +164,10 @@ export function UploadPage() {
       // worker not reachable — treat the layout as new
     }
 
-    updateFile(file.name, { phase: "mapping", headers, rawRows: data, suggestedMapping });
+    updateFile(id, { phase: "mapping", headers, rawRows: data, suggestedMapping });
   }
 
-  async function parseCsvAndContinue(csvStringOrFile: string | File, file: File) {
+  async function parseCsvAndContinue(id: string, csvStringOrFile: string | File, file: File) {
     let parsed: { data: Array<Record<string, string>>; headers: string[] };
     try {
       parsed = await new Promise((resolve, reject) => {
@@ -157,15 +180,16 @@ export function UploadPage() {
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to parse";
-      updateFile(file.name, { phase: "error", message });
+      updateFile(id, { phase: "error", message });
       toast.error(`"${file.name}": ${message}`);
       return;
     }
-    await applyParsedRows(file, parsed.data, parsed.headers);
+    await applyParsedRows(id, parsed.data, parsed.headers);
   }
 
   async function processFile(file: File) {
-    updateFile(file.name, { phase: "parsing" });
+    const id = `file-${nextFileId.current++}`;
+    addFile(id, file.name);
 
     const ext = file.name.split(".").pop()?.toLowerCase();
 
@@ -175,7 +199,7 @@ export function UploadPage() {
         buffer = await file.arrayBuffer();
       } catch (err) {
         const message = err instanceof Error ? err.message : "Could not read file";
-        updateFile(file.name, { phase: "error", message });
+        updateFile(id, { phase: "error", message });
         toast.error(`"${file.name}": ${message}`);
         return;
       }
@@ -185,47 +209,52 @@ export function UploadPage() {
         sheetNames = getSheetNames(buffer);
       } catch {
         const message = "Could not read Excel file. It may be malformed or password-protected.";
-        updateFile(file.name, { phase: "error", message });
+        updateFile(id, { phase: "error", message });
         toast.error(`"${file.name}": ${message}`);
         return;
       }
 
       if (sheetNames.length === 0) {
         const message = "The Excel file contains no sheets.";
-        updateFile(file.name, { phase: "error", message });
+        updateFile(id, { phase: "error", message });
         toast.error(`"${file.name}": ${message}`);
         return;
       }
 
-      // Always show SheetSelector so the user can set the header row
-      setSheetPicker({
-        file,
-        sheetNames,
-        buffer,
-        getPreviewRows: (sheetName) => getSheetPreviewRows(buffer, sheetName)
-      });
+      // Always ask for options so the user can set the header row. Queue rather
+      // than replace, so dropping several workbooks asks about each in turn.
+      setWorkbookQueue((prev) => [
+        ...prev,
+        {
+          id,
+          file,
+          sheetNames,
+          buffer,
+          getPreviewRows: (sheetName) => getSheetPreviewRows(buffer, sheetName)
+        }
+      ]);
       return;
     } else {
-      await parseCsvAndContinue(file, file);
+      await parseCsvAndContinue(id, file, file);
     }
   }
 
   async function handleSheetSelect(sheetName: string, headerRow: number) {
-    if (!sheetPicker) return;
-    const { file, buffer } = sheetPicker;
-    setSheetPicker(null);
+    if (!currentWorkbook) return;
+    const { id, file, buffer } = currentWorkbook;
+    dequeueWorkbook(id);
 
     let csvString: string;
     try {
       csvString = xlsxToCsvString(buffer, sheetName, headerRow);
     } catch {
       const message = "Could not read Excel file. It may be malformed or password-protected.";
-      updateFile(file.name, { phase: "error", message });
+      updateFile(id, { phase: "error", message });
       toast.error(`"${file.name}": ${message}`);
       return;
     }
 
-    await parseCsvAndContinue(csvString, file);
+    await parseCsvAndContinue(id, csvString, file);
   }
 
   async function handleFiles(dropped: File[]) {
@@ -235,15 +264,16 @@ export function UploadPage() {
   }
 
   function handleMappingConfirm(
-    fileName: string,
+    id: string,
     mapping: ColumnMapping,
     accountId: string,
     signConvention?: TransactionType
   ) {
-    const status = fileMap.get(fileName);
-    if (status?.phase !== "mapping") return;
+    const entry = fileMap.get(id);
+    if (entry?.status.phase !== "mapping") return;
+    const { status } = entry;
 
-    updateFile(fileName, {
+    updateFile(id, {
       phase: "ready",
       headers: status.headers,
       rows: toStatementRows(status.rawRows, status.headers),
@@ -262,9 +292,9 @@ export function UploadPage() {
     let failed = 0;
     let rejectedRows = 0;
 
-    for (const [fileName, status] of fileMap.entries()) {
+    for (const [id, { name: fileName, status }] of fileMap.entries()) {
       if (status.phase !== "ready") continue;
-      updateFile(fileName, { phase: "uploading" });
+      updateFile(id, { phase: "uploading" });
       try {
         const result = await uploadMutation.mutateAsync({
           accountId: status.accountId,
@@ -274,7 +304,7 @@ export function UploadPage() {
           mapping: status.mapping,
           signConvention: status.signConvention
         });
-        updateFile(fileName, {
+        updateFile(id, {
           phase: "done",
           inserted: result.inserted,
           duplicates: result.duplicates,
@@ -287,7 +317,7 @@ export function UploadPage() {
         );
       } catch (err) {
         const message = err instanceof Error ? err.message : "Upload failed";
-        updateFile(fileName, { phase: "error", message });
+        updateFile(id, { phase: "error", message });
         toast.error(`"${fileName}": ${message}`);
         failed++;
       }
@@ -305,7 +335,7 @@ export function UploadPage() {
     await navigate({ to: "/categorize" });
   }
 
-  const hasReady = [...fileMap.values()].some((s) => s.phase === "ready");
+  const hasReady = [...fileMap.values()].some((e) => e.status.phase === "ready");
 
   return (
     <main className="mx-auto max-w-3xl space-y-6 p-8">
@@ -326,22 +356,24 @@ export function UploadPage() {
 
       <DropZone onFiles={handleFiles} />
 
-      {sheetPicker && (
+      {currentWorkbook && (
         <SheetSelector
-          sheetNames={sheetPicker.sheetNames}
-          getPreviewRows={sheetPicker.getPreviewRows}
+          key={currentWorkbook.id}
+          fileName={currentWorkbook.file.name}
+          sheetNames={currentWorkbook.sheetNames}
+          getPreviewRows={currentWorkbook.getPreviewRows}
           onSelect={handleSheetSelect}
           onCancel={() => {
-            updateFile(sheetPicker.file.name, undefined);
-            setSheetPicker(null);
+            updateFile(currentWorkbook.id, undefined);
+            dequeueWorkbook(currentWorkbook.id);
           }}
         />
       )}
 
       {fileMap.size > 0 && (
         <ul className="space-y-4" aria-live="polite" aria-label="File upload status">
-          {[...fileMap.entries()].map(([name, status]) => (
-            <li key={name} className="space-y-2">
+          {[...fileMap.entries()].map(([id, { name, status }]) => (
+            <li key={id} className="space-y-2">
               <div className="flex items-center gap-2">
                 <span className="font-mono text-sm">{name}</span>
                 <Badge variant={BADGE_VARIANTS[status.phase]}>{BADGE_LABELS[status.phase]}</Badge>
@@ -366,9 +398,9 @@ export function UploadPage() {
                     initialAccountId={lastUsedAccountId}
                     initialMapping={status.suggestedMapping}
                     onConfirm={(mapping, accountId, signConvention) =>
-                      handleMappingConfirm(name, mapping, accountId, signConvention)
+                      handleMappingConfirm(id, mapping, accountId, signConvention)
                     }
-                    onCancel={() => updateFile(name, undefined)}
+                    onCancel={() => updateFile(id, undefined)}
                   />
                 </>
               )}

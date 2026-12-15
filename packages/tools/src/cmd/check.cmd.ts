@@ -9,7 +9,7 @@ export const checkCmd = new Command("check")
 
   .option("-r, --root", "Run checks from root of repo. Defaults to cwd", false)
   .option("-d, --deps", "Check for dependency issues with Syncpack")
-  .option("-l, --lint", "Check for eslint issues")
+  .option("-l, --lint", "Check for lint issues with oxlint")
   .option("-t, --types", "Check for TypeScript issues")
   .option("-b, --boundaries", "Check package boundaries and layering with dependency-cruiser")
   .option(
@@ -49,8 +49,8 @@ export const checkCmd = new Command("check")
 
     const checks = {
       deps: ["syncpack", "lint"],
-      // eslint can be run from anywhere and it'll automatically only lint the current dir and children
-      lint: ["run-eslint"],
+      // oxlint lints the current dir and children, using the root .oxlintrc.json
+      lint: ["oxlint", "--deny-warnings"],
       types: ["turbo", turboFlags, "check:types"].flat(),
       boundaries: ["depcruise", "packages", "apps"],
       format: ["oxfmt", "--check", "."],

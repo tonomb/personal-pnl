@@ -8,10 +8,10 @@
     "build": "turbo build",
     "check:deps": "runx check --deps",
     "check:format": "runx check --format",
-    "check:lint:all": "run-eslint",
+    "check:types": "pnpm -r --parallel --reporter=append-only run check:types",
     "test": "vitest",
     "test:ci": "run-vitest-ci",
-    "lint": "oxlint .",
+    "lint": "oxlint --deny-warnings",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
     "lint:staged": "lefthook run pre-commit",
@@ -21,13 +21,11 @@
     "db:push:remote": "pnpm -F @pnl/types db:push:remote",
     "db:seed": "pnpm -F @pnl/types db:seed",
     "db:seed:local": "pnpm -F @pnl/types db:seed:local",
-    "check:boundaries": "depcruise packages apps"
+    "check:boundaries": "depcruise packages apps",
+    "check:lint": "oxlint --deny-warnings"
   },
   "devDependencies": {
-    "@babel/plugin-transform-explicit-resource-management": "7.28.0",
     "@changesets/cli": "2.29.7",
-    "@ianvs/prettier-plugin-sort-imports": "4.6.2",
-    "@repo/eslint-config": "workspace:*",
     "@repo/tools": "workspace:*",
     "@repo/typescript-config": "workspace:*",
     "@repo/workspace-dependencies": "workspace:*",
@@ -36,12 +34,9 @@
     "lefthook": "2.1.6",
     "oxfmt": "0.46.0",
     "oxlint": "1.61.0",
-    "prettier": "3.6.2",
-    "prettier-plugin-packagejson": "2.5.19",
-    "prettier-plugin-toml": "2.0.6",
     "syncpack": "13.0.4",
     "turbo": "2.5.8",
-    "typescript": "5.9.2",
+    "typescript": "7.0.2",
     "vitest": "3.2.4",
     "wrangler": "4.125.0"
   },
@@ -49,6 +44,13 @@
   "pnpm": {
     "overrides": {
       "@types/react": "18.3.23"
+    },
+    "packageExtensions": {
+      "dependency-cruiser": {
+        "dependencies": {
+          "typescript": "npm:@typescript/typescript6@6.0.2"
+        }
+      }
     }
   }
 }

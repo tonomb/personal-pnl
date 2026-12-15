@@ -9,7 +9,7 @@ export const fixCmd = new Command("fix")
 
   .option("-r, --root", "Run fixes from root of repo. Defaults to cwd", false)
   .option("-d, --deps", "Fix dependency versions with syncpack")
-  .option("-l, --lint", "Fix eslint issues")
+  .option("-l, --lint", "Fix lint issues with oxlint")
   .option("-f, --format", "Format code with oxfmt")
   .option("-w, --workers-types", "Generate Workers runtime types (worker-configuration.d.ts) via wrangler types")
 
@@ -37,7 +37,7 @@ export const fixCmd = new Command("fix")
 
     const fixes = {
       deps: ["run-fix-deps"],
-      lint: ["FIX_ESLINT=1", "turbo", turboFlags, "check:lint"].flat(),
+      lint: ["oxlint", "--fix"],
       workersTypes: ["turbo", turboFlags, "fix:workers-types"].flat(),
       format: ["oxfmt", "--write", "."],
       formatShell: ["runx", "shfmt", "fix", "--skip-if-unavailable"]

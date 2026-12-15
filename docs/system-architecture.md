@@ -153,7 +153,6 @@ personal-pnl/
     │       └── index.ts             # Re-exports all
     ├── hono-helpers/                # Shared Hono middleware (logging, errors, CORS)
     ├── tools/                       # Dev scripts — run-vite-build, run-tsc, etc.
-    ├── eslint-config/               # Shared ESLint config
     └── typescript-config/           # Shared tsconfigs (base, workers, lib)
 ```
 

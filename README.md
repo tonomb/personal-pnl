@@ -134,7 +134,6 @@ packages/
   engine/       # @pnl/engine — P&L computation engine (Decimal.js, no raw JS arithmetic)
   hono-helpers/ # Shared Hono middleware and utilities
   tools/        # Dev scripts and CLI (bin/ scripts used in package.json)
-  eslint-config/      # Shared ESLint configuration
   typescript-config/  # Shared tsconfig bases (base, workers, lib, etc.)
 turbo/
   generators/   # turbo gen templates for new workers and packages
@@ -209,26 +208,29 @@ This project uses [Oxlint](https://oxc.rs/docs/guide/usage/linter) for linting a
 
 ### npm scripts
 
-| Command             | Description                                              |
-| ------------------- | -------------------------------------------------------- |
-| `pnpm lint`         | Run Oxlint on the entire codebase                        |
-| `pnpm format`       | Auto-fix formatting with oxfmt                           |
-| `pnpm format:check` | Check formatting without modifying files                 |
-| `pnpm lint:staged`  | Run pre-commit checks on staged files (mirrors the hook) |
+| Command             | Description                                                  |
+| ------------------- | ------------------------------------------------------------ |
+| `pnpm lint`         | Run Oxlint on the entire codebase (config: `.oxlintrc.json`) |
+| `pnpm format`       | Auto-fix formatting with oxfmt                               |
+| `pnpm format:check` | Check formatting without modifying files                     |
+| `pnpm check:types`  | Typecheck every package                                      |
+| `pnpm lint:staged`  | Run pre-commit checks on staged files (mirrors the hook)     |
+| `pnpm test`         | Run Vitest in watch mode (use this for TDD)                  |
 
 ### Git hooks
 
-**Pre-commit** — runs automatically on every `git commit`:
+**Pre-commit** is the only git hook. It runs in parallel via Lefthook and is budgeted at **3 s**:
 
-- Oxlint with `--fix` on staged `.ts/.tsx/.js/.jsx` files (auto-fixes what it can; fails the commit on remaining violations)
-- oxfmt `--check` on staged files (fails if formatting is needed — run `pnpm format` to fix)
+- Oxlint `--fix` on staged JS/TS files (fixes are re-staged; remaining violations fail the commit)
+- oxfmt `--write` on staged files (re-staged automatically)
+- Typecheck of every package (`pnpm check:types`, TypeScript 7 native `tsc`)
+- Package boundaries with dependency-cruiser (when TS files or `package.json` change)
+- Dependency version rules with syncpack (when a `package.json` changes)
 
-Both checks run in parallel via Lefthook for speed (target: <2 s for typical commits).
+TypeScript 7 ships only the native `tsc` and has no JS API. Tools that need the API (dependency-cruiser, `runx build`) get the official `@typescript/typescript6` compatibility package instead, via `pnpm.packageExtensions` in the root `package.json` and an aliased `typescript` dependency in `packages/tools`.
 
-**Pre-push** — runs automatically before every `git push`:
-
-- Full test suite via `pnpm test`
-- Push is blocked if any tests fail
+**Tests do not run in hooks.** They run in CI, and on demand with `pnpm test` while doing TDD.
+CI (`bun runx ci check`) runs every check across the whole repo, plus the tests.
 
 ### Hook setup
 

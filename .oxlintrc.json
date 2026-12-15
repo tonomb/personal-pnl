@@ -1,0 +1,74 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["eslint", "typescript", "import", "oxc"],
+  "categories": {
+    "correctness": "error"
+  },
+  "env": {
+    "browser": true,
+    "es2022": true
+  },
+  "ignorePatterns": [
+    "**/dist/**",
+    "**/worker-configuration.d.ts",
+    "apps/web/src/routeTree.gen.ts",
+    "turbo/generators/templates/**"
+  ],
+  "rules": {
+    "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }],
+    "prefer-const": "error",
+    "no-empty": "error",
+    "typescript/consistent-type-imports": ["error", { "prefer": "type-imports" }],
+    "typescript/array-type": ["error", { "default": "array-simple" }]
+  },
+  "overrides": [
+    {
+      "files": ["apps/web/**/*.{ts,tsx}"],
+      "plugins": ["react"],
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "error"
+      }
+    },
+    {
+      "files": ["apps/*/src/**/*.{ts,tsx}"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@pnl/types",
+                "importNames": [
+                  "accounts",
+                  "cardBenefits",
+                  "categories",
+                  "columnMappings",
+                  "fxRates",
+                  "settings",
+                  "tags",
+                  "transactions",
+                  "transactionTags"
+                ],
+                "allowTypeImports": true,
+                "message": "Query tables through a @pnl/db function, not from an app (ADR-0004)."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["drizzle-orm", "drizzle-orm/*"],
+                "message": "Database access belongs in @pnl/db; open the database with openPnlDb() (ADR-0004)."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/*/src/**/*.test.{ts,tsx}", "apps/*/src/**/test-setup.ts"],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    }
+  ]
+}

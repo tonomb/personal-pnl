@@ -151,7 +151,7 @@ Always use `pnpm` instead of `npm` or `yarn` to maintain workspace consistency.
 
 - **Tabs**: Use tabs for indentation, spaces for alignment
 - **Imports**: Type imports use `import type`, workspace imports via `@repo/`
-- **Import order**: Built-ins → Third-party → `@repo/` → Relative (enforced by Prettier)
+- **Import order**: Built-ins → Third-party → `@repo/` → Relative (by convention)
 - **Variables**: Prefix unused with `_`, prefer `const` over `let`
 - **Types**: Use `array-simple` notation, explicit function return types optional
 - **Framework**: Hono for workers, Vitest with `@cloudflare/vitest-pool-workers` for testing

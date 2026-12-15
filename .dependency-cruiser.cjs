@@ -138,7 +138,7 @@ module.exports = {
     {
       name: "sql-lives-in-db",
       comment:
-        "@pnl/db is the only package that queries the database; @pnl/types may use Drizzle only to declare the schema. Apps are covered by appDbBoundaryConfig in @repo/eslint-config.",
+        "@pnl/db is the only package that queries the database; @pnl/types may use Drizzle only to declare the schema. Apps are covered by the no-restricted-imports override in .oxlintrc.json.",
       severity: "error",
       from: { path: `^${R}/`, pathNot: `^${R}/(db|types)/` },
       to: { path: ["node_modules/drizzle-orm/", "^drizzle-orm($|/)"] }

@@ -36,7 +36,7 @@ Managing multiple related services (like Cloudflare Workers) in separate reposit
 ## Prerequisites
 
 - node.js v22 or later
-- pnpm v10 or later
+- [pnpm](https://pnpm.io) — the official version is `packageManager` in the root `package.json`
 - bun 1.2 or later
 - [just](https://just.systems) — task runner
 

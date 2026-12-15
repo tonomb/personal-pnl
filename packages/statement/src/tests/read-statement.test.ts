@@ -139,6 +139,7 @@ describe("readStatement", () => {
       { why: "neither Debit nor Credit", Cargo: "", Abono: " ", reason: "invalid-amount" },
       { why: "an unreadable Debit", Cargo: "n/a", Abono: "", reason: "invalid-amount" },
       { why: "a zero Credit", Cargo: "", Abono: "0", reason: "invalid-amount" },
+      { why: "zero in both columns", Cargo: "0.00", Abono: "$0.00", reason: "invalid-amount" },
       { why: "a European Debit", Cargo: "1.234,56", Abono: "", reason: "invalid-amount" },
       { why: "both Debit and Credit", Cargo: "10", Abono: "10", reason: "ambiguous-amount" }
     ])("rejects a Debit/Credit row with $why as $reason", ({ Cargo, Abono, reason }) => {
@@ -249,6 +250,27 @@ describe("readStatement", () => {
         ["Nómina", 2000000, "CREDIT"],
         ["Reembolso", 1200, "CREDIT"]
       ]);
+    });
+
+    it("treats a zero in the unused column as empty", () => {
+      const { transactions, rejected } = readDebitCreditRows([
+        { Fecha: "2026-01-31", Concepto: "OXXO", Cargo: "45.00", Abono: "0.00" },
+        { Fecha: "2026-01-31", Concepto: "Nómina", Cargo: "0", Abono: "$20,000.00" },
+        { Fecha: "2026-01-31", Concepto: "Reembolso", Cargo: "$0.00", Abono: "(12.00)" }
+      ]);
+      expect(rejected).toEqual([]);
+      expect(transactions.map((t) => [t.description, t.amountCents, t.type])).toEqual([
+        ["OXXO", 4500, "DEBIT"],
+        ["Nómina", 2000000, "CREDIT"],
+        ["Reembolso", 1200, "CREDIT"]
+      ]);
+    });
+
+    it("still rejects an unreadable cell next to an amount as ambiguous", () => {
+      const { rejected } = readDebitCreditRows([
+        { Fecha: "2026-01-31", Concepto: "OXXO", Cargo: "45.00", Abono: "n/a" }
+      ]);
+      expect(rejected).toEqual([{ row: 1, reason: "ambiguous-amount" }]);
     });
 
     it("never needs a Sign Convention, and ignores one if given", () => {

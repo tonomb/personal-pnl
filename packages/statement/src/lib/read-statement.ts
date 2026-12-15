@@ -39,7 +39,8 @@ export interface StatementTransaction {
  * - `invalid-date`: the date is empty or unreadable
  * - `missing-description`: the description is empty
  * - `invalid-amount`: the amount is blank, unreadable or zero, or both Debit and Credit are empty
- * - `ambiguous-amount`: both Debit and Credit are filled
+ *   (in Debit/Credit mode a zero cell counts as empty)
+ * - `ambiguous-amount`: both Debit and Credit are filled (non-blank and non-zero)
  */
 export type RejectionReason = "invalid-date" | "missing-description" | "invalid-amount" | "ambiguous-amount";
 
@@ -109,9 +110,11 @@ function amountReader(
     return (row) => {
       const debit = row[mapping.debit];
       const credit = row[mapping.credit];
-      if (!isBlank(debit) && !isBlank(credit)) return { reason: "ambiguous-amount" };
-      if (!isBlank(debit)) return magnitude(debit, "DEBIT");
-      if (!isBlank(credit)) return magnitude(credit, "CREDIT");
+      const debitFilled = isFilledDebitCreditCell(debit);
+      const creditFilled = isFilledDebitCreditCell(credit);
+      if (debitFilled && creditFilled) return { reason: "ambiguous-amount" };
+      if (debitFilled) return magnitude(debit, "DEBIT");
+      if (creditFilled) return magnitude(credit, "CREDIT");
       return { reason: "invalid-amount" };
     };
   }
@@ -131,6 +134,14 @@ function magnitude(cell: string | undefined, type: TransactionType, typeIfNegati
   const signed = parseAmountCents(cell ?? "");
   if (!signed) return { reason: "invalid-amount" }; // null (blank/unreadable) or zero
   return { amountCents: Math.abs(signed), type: signed < 0 ? typeIfNegative : type };
+}
+
+/**
+ * Whether a Debit/Credit cell holds a value. A zero counts as empty, because many
+ * banks write `0.00` in the unused column; an unreadable cell counts as filled.
+ */
+function isFilledDebitCreditCell(cell: string | undefined): boolean {
+  return !isBlank(cell) && parseAmountCents(cell ?? "") !== 0;
 }
 
 function isBlank(cell: string | undefined): boolean {

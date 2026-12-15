@@ -1,4 +1,5 @@
 import * as React from "react";
+import { PlusIcon } from "lucide-react";
 
 import type { CategoriesByGroup, Category } from "@pnl/types";
 
@@ -16,6 +17,8 @@ type CategoryPickerProps = {
   /** How many transactions the pick applies to. */
   targetCount: number;
   onPick: (categoryId: number | null) => void;
+  /** "Create new category" was chosen; categories are managed on their own page. */
+  onCreateNew: () => void;
 };
 
 type Option = { key: string; categoryId: number | null; name: string; color: string | null; group: string | null };
@@ -26,8 +29,18 @@ function groupLabel(group: string): string {
   return group.charAt(0) + group.slice(1).toLowerCase();
 }
 
-export function CategoryPicker({ open, onOpenChange, anchor, catData, targetCount, onPick }: CategoryPickerProps) {
+export function CategoryPicker({
+  open,
+  onOpenChange,
+  anchor,
+  catData,
+  targetCount,
+  onPick,
+  onCreateNew
+}: CategoryPickerProps) {
   const [search, setSearch] = React.useState("");
+  // With no matches the footer is the only item; it is highlighted only after an arrow key, so Enter alone does nothing.
+  const [navigated, setNavigated] = React.useState(false);
   const listId = React.useId();
 
   React.useEffect(() => {
@@ -51,19 +64,31 @@ export function CategoryPicker({ open, onOpenChange, anchor, catData, targetCoun
     return q ? all.filter((o) => o.name.toLowerCase().includes(q)) : all;
   }, [catData, search]);
 
-  const { index, move, listRef } = useListHighlight(options.length, search);
+  // The highlight runs over the options, then the "Create new category" footer.
+  const { index: rawIndex, move, listRef } = useListHighlight(options.length + 1, search);
+  const index = options.length === 0 && !navigated ? -1 : rawIndex;
+  const createIndex = options.length;
+  const createHighlighted = index === createIndex;
+
+  function moveHighlight(delta: number) {
+    setNavigated(true);
+    move(delta);
+  }
 
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      move(1);
+      moveHighlight(1);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      move(-1);
+      moveHighlight(-1);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      const option = options[index];
-      if (option) onPick(option.categoryId);
+      if (createHighlighted) onCreateNew();
+      else {
+        const option = options[index];
+        if (option) onPick(option.categoryId);
+      }
     }
   }
 
@@ -84,51 +109,67 @@ export function CategoryPicker({ open, onOpenChange, anchor, catData, targetCoun
               aria-label="Search categories"
               placeholder="Search categories…"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setNavigated(false);
+              }}
               onKeyDown={handleKeyDown}
               className="h-7"
             />
           </div>
-          <div
-            ref={listRef}
-            id={listId}
-            role="listbox"
-            aria-label="Categories"
-            className="max-h-64 overflow-y-auto py-1"
-          >
-            {options.length === 0 ? (
-              <p className="px-3 py-4 text-center text-xs text-muted-foreground">No categories match.</p>
-            ) : (
-              options.map((option, i) => (
-                <React.Fragment key={option.key}>
-                  {option.group && option.group !== options[i - 1]?.group ? (
-                    <p className="px-3 pt-2 pb-1 text-xs text-muted-foreground">{groupLabel(option.group)}</p>
-                  ) : null}
-                  <button
-                    type="button"
-                    role="option"
-                    id={`${listId}-${i}`}
-                    aria-selected={i === index}
-                    data-highlighted={i === index}
-                    tabIndex={-1}
-                    onClick={() => onPick(option.categoryId)}
-                    className={cn(
-                      "flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm outline-none hover:bg-accent hover:text-accent-foreground",
-                      i === index && "bg-accent text-accent-foreground"
-                    )}
-                  >
-                    <span
-                      aria-hidden
-                      className="size-3 shrink-0 rounded-full border"
-                      style={
-                        option.color ? { backgroundColor: option.color, borderColor: `${option.color}80` } : undefined
-                      }
-                    />
-                    <span className="flex-1 truncate">{option.name}</span>
-                  </button>
-                </React.Fragment>
-              ))
-            )}
+          <div ref={listRef} id={listId} role="listbox" aria-label="Categories" className="flex flex-col">
+            <div className="max-h-64 overflow-y-auto py-1">
+              {options.length === 0 ? (
+                <p className="px-3 py-4 text-center text-xs text-muted-foreground">No categories match.</p>
+              ) : (
+                options.map((option, i) => (
+                  <React.Fragment key={option.key}>
+                    {option.group && option.group !== options[i - 1]?.group ? (
+                      <p className="px-3 pt-2 pb-1 text-xs text-muted-foreground">{groupLabel(option.group)}</p>
+                    ) : null}
+                    <button
+                      type="button"
+                      role="option"
+                      id={`${listId}-${i}`}
+                      aria-selected={i === index}
+                      data-highlighted={i === index}
+                      tabIndex={-1}
+                      onClick={() => onPick(option.categoryId)}
+                      className={cn(
+                        "flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm outline-none hover:bg-accent hover:text-accent-foreground",
+                        i === index && "bg-accent text-accent-foreground"
+                      )}
+                    >
+                      <span
+                        aria-hidden
+                        className="size-3 shrink-0 rounded-full border"
+                        style={
+                          option.color ? { backgroundColor: option.color, borderColor: `${option.color}80` } : undefined
+                        }
+                      />
+                      <span className="flex-1 truncate">{option.name}</span>
+                    </button>
+                  </React.Fragment>
+                ))
+              )}
+            </div>
+            {/* Outside the scroll area so it stays visible however long the list is. */}
+            <button
+              type="button"
+              role="option"
+              id={`${listId}-${createIndex}`}
+              aria-selected={createHighlighted}
+              data-highlighted={createHighlighted}
+              tabIndex={-1}
+              onClick={onCreateNew}
+              className={cn(
+                "flex w-full items-center gap-2 border-t px-3 py-2 text-left text-sm font-medium outline-none hover:bg-accent hover:text-accent-foreground",
+                createHighlighted && "bg-accent text-accent-foreground"
+              )}
+            >
+              <PlusIcon aria-hidden className="size-3.5" />
+              Create new category
+            </button>
           </div>
         </div>
       </PopoverContent>

@@ -7,7 +7,7 @@ settings:
 overrides:
   '@types/react': 18.3.23
 
-packageExtensionsChecksum: 67c8f4882d721077dc759016ca869a5d
+packageExtensionsChecksum: sha256-yO3rUISp2Y4ah1jg/R+Tkn/ZrTP8tMj6B0BkRdDGQqQ=
 
 importers:
 
